@@ -619,8 +619,8 @@
         [(fx= errno esrch) #f]
         [else (raise-system-error 'process-group-signal! "kill" errno p)])))
 
-  ;; A process Tuna did not start has no record, so it is named by its id;
-  ;; the id may have been reused, which a caller checks for itself.
+  ;; A process this library did not start has no record, so it is named by
+  ;; its id; the id may have been reused, which a caller checks for itself.
   (define %kill (foreign-procedure "chez_process_kill" (int int) int))
   (define %priority (foreign-procedure "chez_process_priority" (int uptr) int))
   (define %set-priority (foreign-procedure "chez_process_set_priority" (int int) int))

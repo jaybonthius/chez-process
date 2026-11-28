@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -522,6 +523,25 @@ EXPORT int chez_process_signal(int pidfd, int signal) {
 
 EXPORT int chez_process_signal_group(int group, int signal) {
   return kill(-group, signal) < 0 ? errno : 0;
+}
+
+EXPORT int chez_process_kill(int pid, int signal) {
+  return kill(pid, signal) < 0 ? errno : 0;
+}
+
+/* getpriority returns -1 for a nice value of -1 as well as for a failure,
+   so errno is cleared before the call and read after it, with nothing
+   between that could set it. */
+EXPORT int chez_process_priority(int pid, int *nice) {
+  errno = 0;
+  int value = getpriority(PRIO_PROCESS, pid);
+  if (value == -1 && errno != 0) return errno;
+  *nice = value;
+  return 0;
+}
+
+EXPORT int chez_process_set_priority(int pid, int nice) {
+  return setpriority(PRIO_PROCESS, pid, nice) < 0 ? errno : 0;
 }
 
 EXPORT int chez_process_own_group(void) {

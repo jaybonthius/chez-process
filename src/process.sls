@@ -9,6 +9,8 @@
     process-stderr process-wait process-status process-signal! process-group-signal!
     process-kill!
 
+    pid-signal! pid-priority pid-set-priority!
+
     exit-status? exit-status-code exit-status-signal exit-status-core-dumped?
     exit-status-success?
 
@@ -616,6 +618,47 @@
         [(fx= errno 0) #t]
         [(fx= errno esrch) #f]
         [else (raise-system-error 'process-group-signal! "kill" errno p)])))
+
+  ;; A process Tuna did not start has no record, so it is named by its id;
+  ;; the id may have been reused, which a caller checks for itself.
+  (define %kill (foreign-procedure "chez_process_kill" (int int) int))
+  (define %priority (foreign-procedure "chez_process_priority" (int uptr) int))
+  (define %set-priority (foreign-procedure "chez_process_set_priority" (int int) int))
+
+  (define (check-pid who pid)
+    (unless (and (fixnum? pid) (fx> pid 0))
+      (assertion-violationf who "~s is not a process id" pid)))
+
+  (define (pid-signal! pid signal)
+    (check-pid 'pid-signal! pid)
+    (let ([errno (%kill pid (signal-number 'pid-signal! signal))])
+      (cond
+        [(fx= errno 0) #t]
+        [(fx= errno esrch) #f]
+        [else (raise-system-error 'pid-signal! "kill" errno pid)])))
+
+  (define (pid-priority pid)
+    (check-pid 'pid-priority pid)
+    (let ([nice (foreign-alloc (foreign-sizeof 'int))])
+      (dynamic-wind
+        void
+        (lambda ()
+          (let ([errno (%priority pid nice)])
+            (cond
+              [(fx= errno 0) (foreign-ref 'int nice 0)]
+              [(fx= errno esrch) #f]
+              [else (raise-system-error 'pid-priority "getpriority" errno pid)])))
+        (lambda () (foreign-free nice)))))
+
+  (define (pid-set-priority! pid nice)
+    (check-pid 'pid-set-priority! pid)
+    (unless (and (fixnum? nice) (fx<= -20 nice 19))
+      (assertion-violationf 'pid-set-priority! "~s is not a nice value from -20 to 19" nice))
+    (let ([errno (%set-priority pid nice)])
+      (cond
+        [(fx= errno 0) #t]
+        [(fx= errno esrch) #f]
+        [else (raise-system-error 'pid-set-priority! "setpriority" errno pid)])))
 
   (define-record-type process-result
     (nongenerative)

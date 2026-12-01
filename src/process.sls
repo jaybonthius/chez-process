@@ -7,7 +7,7 @@
 
     spawn-process process? process-id process-group-id process-stdin process-stdout
     process-stderr process-wait process-status process-signal! process-group-signal!
-    process-kill!
+    process-group-alive? process-kill!
 
     pid-signal! pid-priority pid-set-priority!
 
@@ -167,6 +167,7 @@
     (foreign-procedure __collect_safe "chez_process_stream_write" (uptr uptr size_t) integer-64))
   (define closed-result (- (expt 2 63)))
   (define %close (foreign-procedure "close" (int) int))
+  (define eperm 1)
   (define esrch 3)
   (define ebadf 9)
   (define enomem 12)
@@ -608,16 +609,30 @@
 
   (define (process-kill! p) (process-signal! p 'kill))
 
-  (define (process-group-signal! p signal)
-    (check-process 'process-group-signal! p)
+  (define (check-group-leader who p)
+    (check-process who p)
     (unless (eqv? (process-id p) (process-group-id p))
-      (assertion-violationf 'process-group-signal! "~s does not lead its own process group" p))
+      (assertion-violationf who "~s does not lead its own process group" p)))
+
+  (define (process-group-signal! p signal)
+    (check-group-leader 'process-group-signal! p)
     (let ([errno (%signal-group (process-group-id p)
                    (signal-number 'process-group-signal! signal))])
       (cond
         [(fx= errno 0) #t]
         [(fx= errno esrch) #f]
         [else (raise-system-error 'process-group-signal! "kill" errno p)])))
+
+  ;; A member that has taken another user's identity, as sudo does, cannot
+  ;; be signalled but still keeps the group, and its id, in use.
+  (define (process-group-alive? p)
+    (check-group-leader 'process-group-alive? p)
+    (let ([errno (%signal-group (process-group-id p) 0)])
+      (cond
+        [(fx= errno 0) #t]
+        [(fx= errno eperm) #t]
+        [(fx= errno esrch) #f]
+        [else (raise-system-error 'process-group-alive? "kill" errno p)])))
 
   ;; A process this library did not start has no record, so it is named by
   ;; its id; the id may have been reused, which a caller checks for itself.

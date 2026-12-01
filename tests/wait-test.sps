@@ -77,6 +77,31 @@
     (check-equal? 9 (exit-status-signal (process-wait member)))
     (check-equal? 9 (exit-status-signal (process-wait leader)))))
 
+(test "a group is alive while any member runs, after its leader has ended"
+  (let* ([p (spawn-process "sh" '("-c" "sleep 30 & echo $!")
+              (process-options [process-group 'new]))]
+         [member (string->number (get-line (transcoded-port (process-stdout p) (native-transcoder))))])
+    (check-equal? #t (process-group-alive? p))
+    (check-equal? 0 (exit-status-code (process-wait p)))
+    (check-equal? #t (process-group-alive? p))
+    (pid-signal! member 'kill)
+    (let loop ([tries 0])
+      (when (and (< tries 300) (process-group-alive? p))
+        (sleep (seconds 0.01))
+        (loop (+ tries 1))))
+    (check-equal? #f (process-group-alive? p))))
+
+(test "only a process that leads its own group names a group to probe"
+  (let* ([leader (spawn-process "sleep" '("30") (process-options [process-group 'new]))]
+         [member (spawn-process "sleep" '("30") (process-options [process-group leader]))])
+    (check-raises assertion-violation? (process-group-alive? member))
+    (check-equal? 'process-group-alive?
+      (guard (c [(who-condition? c) (condition-who c)]) (process-group-alive? member)))
+    (check-raises assertion-violation? (process-group-alive? (process-id leader)))
+    (process-group-signal! leader 'kill)
+    (process-wait member)
+    (process-wait leader)))
+
 (test "a new session leads its own group, and an ordinary child stays in ours"
   (let ([p (spawn-process "sh" '("-c" "ps -o sid= -o pgid= -p $$") (process-options [new-session #t]))])
     (check-equal? (process-id p) (process-group-id p))

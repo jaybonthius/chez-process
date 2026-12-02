@@ -49,6 +49,9 @@
                             (>= (cadr version) (cadr minimum-glibc)))))
         (errorf 'process "needs glibc ~{~a~^.~} or later, not ~{~a~^.~}" minimum-glibc version))))
 
+  ;; The shared object is built beside this library's compiled object, or,
+  ;; for a program that keeps compiled code out of the library's folder,
+  ;; beside its source (make OBJ=. src/process/libchez-process.so).
   (define shared-object
     (unless (foreign-entry? "chez_process_spec_new")
       (let ([name "process/libchez-process.so"])
@@ -57,8 +60,8 @@
             [(null? directories)
              (errorf 'process "~a is in none of the library directories ~s" name
                (library-directories))]
-            [(file-exists? (path-build (cdar directories) name))
-             (load-shared-object (path-build (cdar directories) name))]
+            [(find file-exists? (list (path-build (cdar directories) name) (path-build (caar directories) name)))
+             => load-shared-object]
             [else (loop (cdr directories))])))))
 
   (define-condition-type &system-error &error

@@ -18,6 +18,12 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+/* glibc declares P_PIDFD only from 2.36, and as an enumerator, which
+   #ifndef cannot test; the value is the kernel's, which glibc passes
+   through. */
+#if !__GLIBC_PREREQ(2, 36)
+#include <linux/wait.h>
+#endif
 #include <termios.h>
 #include <unistd.h>
 
@@ -430,7 +436,9 @@ EXPORT int chez_process_spec_spawn(spec *s) {
      a mask blocked for signalfd would be inherited too. */
   short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
   sigset_t all, none;
-  sigfillset(&all);
+  /* Not sigfillset, which leaves out glibc's internal signals: glibc 2.34 to
+     2.37's posix_spawn ignores those in the child unless they are named. */
+  memset(&all, 0xff, sizeof all);
   sigemptyset(&none);
   if (!error) error = posix_spawnattr_setsigdefault(&attributes, &all);
   if (!error) error = posix_spawnattr_setsigmask(&attributes, &none);

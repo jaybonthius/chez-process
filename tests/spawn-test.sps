@@ -54,7 +54,7 @@
     (check (for-all (lambda (b) (and (string? (car b)) (string? (cdr b)))) variables))))
 
 (test "the directory option sets the child's working directory"
-  (check-equal? "/tmp\n"
+  (check-equal? (output-of "sh" '("-c" "cd /tmp && pwd -P"))
     (utf8->string
       (process-result-stdout (run-process "pwd" '() #f (process-options [directory "/tmp"])))))
   (let ([c (raised (lambda () (spawn-process "pwd" '() (process-options [directory "/no/such/dir"]))))])
@@ -189,11 +189,12 @@
                 #f
                 (process-options
                   [environment
-                   (cons (cons "LD_PRELOAD"
-                           (if sanitizer-preload
-                               (string-append sanitizer-preload ":" preload)
-                               preload))
-                         (environment-variables))]))]
+                   (cons* (cons "LD_PRELOAD"
+                            (if sanitizer-preload
+                                (string-append sanitizer-preload ":" preload)
+                                preload))
+                          (cons "DYLD_INSERT_LIBRARIES" preload)
+                          (environment-variables))]))]
            [milliseconds (string->number
                            (car (lines (utf8->string (process-result-stdout r)))))])
       (check (exit-status-success? (process-result-status r)))
@@ -209,10 +210,11 @@
     (check-equal? "λ text" (get-line out))
     (process-wait p)))
 
-(test "glibc 2.39 or later spawns with pidfd_spawn"
-  (let ([version ((foreign-procedure "gnu_get_libc_version" () string))]
-        [uses? (= 1 ((foreign-procedure "chez_process_uses_pidfd_spawn" () int)))])
-    (check (eq? uses? (>= (string->number (substring version 2 (string-length version))) 39)))))
+(when (foreign-entry? "gnu_get_libc_version")
+  (test "glibc 2.39 or later spawns with pidfd_spawn"
+    (let ([version ((foreign-procedure "gnu_get_libc_version" () string))]
+          [uses? (= 1 ((foreign-procedure "chez_process_uses_pidfd_spawn" () int)))])
+      (check (eq? uses? (>= (string->number (substring version 2 (string-length version))) 39))))))
 
 (test "process-options checks its fields"
   (check-raises assertion-violation? (process-options [directory 5]))

@@ -33,7 +33,7 @@
 (test "a pty has a name and a size"
   (let ([pty (open-pty 24 80)])
     (check (pty? pty))
-    (check (string-contains? (pty-name pty) "/dev/pts/"))
+    (check (string-contains? (pty-name pty) "/dev/"))
     (check-equal? '(24 80 0 0) (call-with-values (lambda () (pty-size pty)) list))
     (pty-resize! pty 50 132 1056 800)
     (check-equal? '(50 132 1056 800) (call-with-values (lambda () (pty-size pty)) list))

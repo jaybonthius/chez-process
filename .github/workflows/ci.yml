@@ -1,0 +1,62 @@
+name: ci
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make build
+      - run: make test
+        timeout-minutes: 15
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: make sanitize
+        timeout-minutes: 15
+
+  probe:
+    name: probe ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cc -mmacosx-version-min=11.0 -Wall -o probe ci/probe.c && ./probe
+      - run: |
+          set -x
+          sw_vers
+          ulimit -n
+          ulimit -Hn
+          launchctl limit maxfiles || true
+          echo "TMPDIR=$TMPDIR"
+          realpath /tmp "$TMPDIR" || true
+          df -h || true
+          command -v sha256sum shasum perl chromium google-chrome rg difft ruff basedpyright node npm brew || true
+          ls -l "/Applications/Google Chrome.app/Contents/MacOS" || true
+          printf 'hello\n' > f && sha256sum f > f.sha256 && sha256sum --check f.sha256; echo "sha256sum status $?"
+          ps -o stat= -p $$; ps -o rss= -p $$; ps -o ppid= -p $$; ps -o pgid= -p $$
+          ps -o sid= -p $$; echo "sid status $?"
+          ps -o sess= -p $$; echo "sess status $?"
+          ps -A -o pid= -o ppid= | head -3
+          perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c 'ps -o pgid= -p $$; echo perl-setsid-ok'
+          mkdir -p t/d && touch t/d/a && ln -s d/a t/l && ln -s d t/ld && ln -s missing t/broken
+          (cd t && find . -xtype f -print); echo "find -xtype status $?"
+          (cd t && find . \( -type f -o -type l \) -print); echo "find portable status $?"
+          touch -t 202001021530 t/d/a && ls -l t/d/a
+          stat -f %m t/d/a || true
+          setsid true; echo "setsid status $?"
+          timeout 1 true; echo "timeout status $?"
+          getconf ARG_MAX || true

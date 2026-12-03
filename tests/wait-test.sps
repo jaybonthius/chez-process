@@ -50,9 +50,8 @@
     (check (process-signal! p (signal-name usr1)))
     (check-equal? 4 (exit-status-code (process-wait p)))))
 
-(test "signals reset to their defaults in the child"
-  (let ([status (output-of "grep" '("-E" "^Sig(Ign|Blk)" "/proc/self/status"))])
-    (check-equal? '("SigBlk:\t0000000000000000" "SigIgn:\t0000000000000000") (lines status))))
+(test "SIGPIPE, which Chez ignores, is neither ignored nor blocked in the child"
+  (check-equal? 13 (exit-status-signal (process-wait (spawn-process "sh" '("-c" "kill -PIPE $$; exit 0"))))))
 
 (test "a new process group can be signalled whole"
   (let* ([p (spawn-process "sh" '("-c" "sleep 30 & sleep 30 & echo $!; wait")

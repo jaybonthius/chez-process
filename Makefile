@@ -5,16 +5,22 @@ OBJ ?= build/obj
 LIBDIRS := src::$(OBJ)/src:tests/lib::$(OBJ)/tests/lib
 RUN := $(SCHEME) --libdirs $(LIBDIRS) --program
 TEST_ENV ?=
-BUILD_TIMEOUT ?= 1800
-TEST_TIMEOUT ?= 900
-BENCH_TIMEOUT ?= 1800
 TESTS := $(sort $(wildcard tests/*-test.sps))
 
 SHARED_OBJECT := $(OBJ)/src/process/libchez-process.so
 SLOW_ACCESS := $(OBJ)/tests/lib/slow-access.so
 C_BENCH := $(OBJ)/bench/c-bench
 CFLAGS ?= -O2
-SHARED_CFLAGS := -std=gnu11 -fPIC -shared -fvisibility=hidden -Wall -Wextra -pthread
+# The shared object keeps the name .so on macOS too, which dlopen takes, so
+# the loader and a build line naming the file are the same on every system.
+# The deployment target makes a call newer than the README's floor fail the
+# build rather than the load.
+ifeq ($(shell uname -s),Darwin)
+SHARED := -dynamiclib -mmacosx-version-min=11.0 -Werror=unguarded-availability
+else
+SHARED := -fPIC -shared
+endif
+SHARED_CFLAGS := -std=gnu11 $(SHARED) -fvisibility=hidden -Wall -Wextra -pthread
 SANITIZE_CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
   -fno-sanitize-recover=all
 # Chez itself is not built with the sanitizers, so their runtimes are
@@ -27,22 +33,22 @@ SANITIZE_ENV := ASAN_OPTIONS=detect_leaks=0 \
 # Phony so that Chez, which tracks what each object was built against,
 # decides what is stale.
 build: $(SHARED_OBJECT) $(SLOW_ACCESS)
-	$(CAP) timeout $(BUILD_TIMEOUT) $(SCHEME) -q --script build.ss $(OBJ)
+	$(CAP) $(SCHEME) -q --script build.ss $(OBJ)
 
 $(SHARED_OBJECT): src/process/shim.c
 	@mkdir -p $(@D)
-	$(CAP) timeout $(BUILD_TIMEOUT) $(CC) $(CFLAGS) $(SHARED_CFLAGS) -o $@ $< -ldl
+	$(CAP) $(CC) $(CFLAGS) $(SHARED_CFLAGS) -o $@ $< -ldl
 
 $(SLOW_ACCESS): tests/fixtures/slow-access.c
 	@mkdir -p $(@D)
-	$(CAP) timeout $(BUILD_TIMEOUT) $(CC) -O2 -std=gnu11 -fPIC -shared -Wall -o $@ $< -ldl
+	$(CAP) $(CC) -O2 -std=gnu11 $(SHARED) -Wall -o $@ $< -ldl
 
 # One process per test file, so a crash or leaked global state stays inside
 # its file.
 test: $(TESTS:%=run/%)
 
 $(TESTS:%=run/%): run/%: build
-	@$(CAP) timeout $(TEST_TIMEOUT) env SCHEME=$(SCHEME) $(TEST_ENV) $(RUN) ./$(OBJ)/$(*:.sps=.so)
+	@$(CAP) env SCHEME=$(SCHEME) $(TEST_ENV) $(RUN) ./$(OBJ)/$(*:.sps=.so)
 
 # A build of its own, so that the ordinary one is never left sanitized.
 sanitize:
@@ -51,10 +57,10 @@ sanitize:
 
 $(C_BENCH): bench/bench.c
 	@mkdir -p $(@D)
-	$(CAP) timeout $(BUILD_TIMEOUT) $(CC) -O2 -std=gnu11 -Wall -o $@ $<
+	$(CAP) $(CC) -O2 -std=gnu11 -Wall -o $@ $<
 
 bench: build $(C_BENCH)
-	$(CAP) timeout $(BENCH_TIMEOUT) $(RUN) ./$(OBJ)/bench/bench.so $(C_BENCH)
+	$(CAP) $(RUN) ./$(OBJ)/bench/bench.so $(C_BENCH)
 
 clean:
 	rm -rf build

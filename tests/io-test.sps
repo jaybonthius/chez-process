@@ -100,7 +100,7 @@
 
 (test "the child gets only standard input, output and error"
   (let ([held (map (lambda (i) (open-file-input-port "/dev/null")) (iota 12))])
-    (let ([fds (map string->number (lines (output-of "ls" '("/proc/self/fd"))))])
+    (let ([fds (map string->number (lines (output-of "ls" '("/dev/fd/"))))])
       (check (for-all (lambda (fd) (< fd 4)) fds)))
     (for-each close-port held)))
 

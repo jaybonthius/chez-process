@@ -52,13 +52,17 @@
     (output-of "rm" (list "-rf" path)))
 
   (define (open-descriptors)
-    (length (directory-list "/proc/self/fd")))
+    (length (directory-list "/dev/fd")))
 
+  ;; Started by Chez rather than by this library, whose every spawn reaps
+  ;; the dropped processes a test looks at. ps prints nothing for a process
+  ;; that is gone.
   (define (process-state pid)
-    (let ([path (format "/proc/~a/stat" pid)])
-      (and (file-exists? path)
-           (guard (c [(i/o-error? c) #f])
-             (let* ([text (call-with-input-file path get-string-all)]
-                    [close (let loop ([i (- (string-length text) 1)])
-                             (if (char=? (string-ref text i) #\)) i (loop (- i 1))))])
-               (string-ref text (+ close 2))))))))
+    (let-values ([(to from errors id)
+                  (open-process-ports (format "exec ps -o stat= -p ~a" pid) (buffer-mode block)
+                    (native-transcoder))])
+      (close-port to)
+      (let ([text (get-string-all from)])
+        (close-port from)
+        (close-port errors)
+        (and (string? text) (find (lambda (c) (not (char-whitespace? c))) (string->list text)))))))

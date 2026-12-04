@@ -568,10 +568,6 @@ EXPORT int chez_process_exchange(stream *in, const char *input, size_t input_siz
   return error;
 }
 
-EXPORT void chez_process_copy_in(void *to, const void *from, size_t size) {
-  memcpy(to, from, size);
-}
-
 EXPORT size_t chez_process_exchange_size(exchange *x, int which) {
   return which == 1 ? x->out.size : x->err.size;
 }

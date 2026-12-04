@@ -403,6 +403,9 @@
       (let loop ()
         (let ([s (stream-guardian)])
           (when s (%stream-free s) (loop))))
+      (let loop ()
+        (let ([holder (spec-guardian)])
+          (when holder (free-spec! holder) (loop))))
       (set! pending-processes
         (let loop ([acc pending-processes])
           (let ([n (process-guardian)])
@@ -421,6 +424,23 @@
 
   (define %spec-new (foreign-procedure "chez_process_spec_new" () uptr))
   (define %spec-free (foreign-procedure "chez_process_spec_free" (uptr) void))
+
+  ;; A spec is C memory freed once the spawn is done or, when a raise left
+  ;; it, once the collector finds it dropped: freed in a winder, it would be
+  ;; freed twice when a guard with no clause for a condition raised inside
+  ;; re-enters to raise it again.
+  (define-record-type spec-holder
+    (sealed #t)
+    (fields (mutable address)))
+
+  (define spec-guardian (make-guardian))
+
+  (define (free-spec! holder)
+    (with-interrupts-disabled
+      (let ([address (spec-holder-address holder)])
+        (unless (eqv? address 0)
+          (spec-holder-address-set! holder 0)
+          (%spec-free address)))))
   (define %spec-argument (foreign-procedure "chez_process_spec_argument" (uptr u8*) int))
   (define %spec-environment (foreign-procedure "chez_process_spec_environment" (uptr u8*) int))
   (define %spec-empty-environment
@@ -470,60 +490,62 @@
                          [(eq? group 'new) 0]
                          [(process? group) (process-group-id group)]
                          [else group])]
-           [spec (%spec-new)]
+           [holder (with-interrupts-disabled
+                     (let ([holder (make-spec-holder (%spec-new))])
+                       (spec-guardian holder)
+                       holder))]
+           [spec (spec-holder-address holder)]
            [out (make-bytevector 20 0)])
       (when (eqv? spec 0) (raise-system-error who "malloc" enomem))
       (let ([errno
-             (dynamic-wind
-               void
-               (lambda ()
-                 (define (ok r) (unless (fx= r 0) (raise-system-error who "malloc" enomem)))
-                 (ok (%spec-program spec (c-string program)))
-                 (ok (%spec-argument spec (c-string (or (options-argv0 options) program))))
-                 (for-each (lambda (a) (ok (%spec-argument spec (c-string a)))) arguments)
-                 (let ([environment (options-environment options)])
-                   (when environment
-                     (%spec-empty-environment spec)
-                     (for-each
-                       (lambda (b)
-                         (ok (%spec-environment spec
-                               (c-string (string-append (car b) "=" (cdr b))))))
-                       environment)))
-                 (let ([directory (options-directory options)])
-                   (when directory (ok (%spec-directory spec (c-string directory)))))
-                 (when pty
-                   (ok (%spec-pty spec (c-string (pty-name pty))))
-                   (let ([held (pty-held-slave pty)])
-                     (when held
-                       (pty-held-slave-set! pty #f)
-                       (let ([fd (%stream-take (stream-address held))])
-                         (when (fx>= fd 0) (%spec-pty-slave spec fd))))))
-                 (for-each
-                   (lambda (which mode)
-                     (cond
-                       [(eq? mode 'pty) (%spec-stdio spec which (stdio-code 'pty) -1)]
-                       [(pty? mode)
-                        (unless (eq? mode pty)
-                          (assertion-violationf who
-                            "a standard stream can be only the pty given as the pty option"))
-                        (%spec-stdio spec which (stdio-code 'pty) -1)]
-                       [(port? mode)
-                        ;; A closed port's old number may belong to another
-                        ;; file by now.
-                        (when (port-closed? mode)
-                          (assertion-violationf who "~s is closed" mode))
-                        (when (output-port? mode) (flush-output-port mode))
-                        (%spec-stdio spec which (stdio-code 'descriptor)
-                          (port-file-descriptor mode))]
-                       [else (%spec-stdio spec which (stdio-code mode) -1)]))
-                   '(0 1 2) modes)
-                 (%spec-session spec session? group-code)
-                 (let ([errno (%spec-spawn spec)])
-                   (for-each (lambda (mode) (when (port? mode) (keep-live mode))) modes)
-                   (do ([i 0 (fx+ i 1)]) ((fx= i 5))
-                     (bytevector-s32-native-set! out (fx* 4 i) (%spec-result spec i)))
-                   errno))
-               (lambda () (%spec-free spec)))])
+             (let ()
+               (define (ok r) (unless (fx= r 0) (raise-system-error who "malloc" enomem)))
+               (ok (%spec-program spec (c-string program)))
+               (ok (%spec-argument spec (c-string (or (options-argv0 options) program))))
+               (for-each (lambda (a) (ok (%spec-argument spec (c-string a)))) arguments)
+               (let ([environment (options-environment options)])
+                 (when environment
+                   (%spec-empty-environment spec)
+                   (for-each
+                     (lambda (b)
+                       (ok (%spec-environment spec
+                             (c-string (string-append (car b) "=" (cdr b))))))
+                     environment)))
+               (let ([directory (options-directory options)])
+                 (when directory (ok (%spec-directory spec (c-string directory)))))
+               (when pty
+                 (ok (%spec-pty spec (c-string (pty-name pty))))
+                 (let ([held (pty-held-slave pty)])
+                   (when held
+                     (pty-held-slave-set! pty #f)
+                     (let ([fd (%stream-take (stream-address held))])
+                       (when (fx>= fd 0) (%spec-pty-slave spec fd))))))
+               (for-each
+                 (lambda (which mode)
+                   (cond
+                     [(eq? mode 'pty) (%spec-stdio spec which (stdio-code 'pty) -1)]
+                     [(pty? mode)
+                      (unless (eq? mode pty)
+                        (assertion-violationf who
+                          "a standard stream can be only the pty given as the pty option"))
+                      (%spec-stdio spec which (stdio-code 'pty) -1)]
+                     [(port? mode)
+                      ;; A closed port's old number may belong to another
+                      ;; file by now.
+                      (when (port-closed? mode)
+                        (assertion-violationf who "~s is closed" mode))
+                      (when (output-port? mode) (flush-output-port mode))
+                      (%spec-stdio spec which (stdio-code 'descriptor)
+                        (port-file-descriptor mode))]
+                     [else (%spec-stdio spec which (stdio-code mode) -1)]))
+                 '(0 1 2) modes)
+               (%spec-session spec session? group-code)
+               (let ([errno (%spec-spawn spec)])
+                 (for-each (lambda (mode) (when (port? mode) (keep-live mode))) modes)
+                 (do ([i 0 (fx+ i 1)]) ((fx= i 5))
+                   (bytevector-s32-native-set! out (fx* 4 i) (%spec-result spec i)))
+                 (free-spec! holder)
+                 errno))])
         (define (fd i) (bytevector-s32-native-ref out (fx* 4 i)))
         (unless (fx= errno 0)
           (raise
@@ -563,8 +585,10 @@
                 (process-guardian p native)
                 (set! registered? #t)
                 p))
+            ;; Run once: a guard's re-raise runs it again.
             (lambda ()
               (unless registered?
+                (set! registered? #t)
                 (do ([i 2 (fx+ i 1)]) ((fx= i 5)) (when (fx>= (fd i) 0) (%close (fd i))))
                 (with-mutex pending-mutex
                   (set! pending-processes (cons native pending-processes))))))))))
@@ -684,16 +708,13 @@
 
   (define (pid-priority pid)
     (check-pid 'pid-priority pid)
-    (let ([nice (foreign-alloc (foreign-sizeof 'int))])
-      (dynamic-wind
-        void
-        (lambda ()
-          (let ([errno (%priority pid nice)])
-            (cond
-              [(fx= errno 0) (foreign-ref 'int nice 0)]
-              [(fx= errno esrch) #f]
-              [else (raise-system-error 'pid-priority "getpriority" errno pid)])))
-        (lambda () (foreign-free nice)))))
+    (let* ([nice (make-immobile-bytevector (foreign-sizeof 'int) 0)]
+           [errno (%priority pid (object->reference-address nice))])
+      (keep-live nice)
+      (cond
+        [(fx= errno 0) (bytevector-s32-native-ref nice 0)]
+        [(fx= errno esrch) #f]
+        [else (raise-system-error 'pid-priority "getpriority" errno pid)])))
 
   (define (pid-set-priority! pid nice)
     (check-pid 'pid-set-priority! pid)
@@ -716,7 +737,6 @@
   (define %exchange-size (foreign-procedure "chez_process_exchange_size" (uptr int) size_t))
   (define %exchange-take (foreign-procedure "chez_process_exchange_take" (uptr int u8*) void))
   (define %exchange-free (foreign-procedure "chez_process_exchange_free" (uptr) void))
-  (define %copy-in (foreign-procedure "chez_process_copy_in" (uptr u8* size_t) void))
 
   (define (input-bytes who input)
     (cond
@@ -739,37 +759,37 @@
         (assertion-violationf who "~s has no open stdin pipe to write the input to" p))
       (when (and (process-stdin p) (not (port-closed? (process-stdin p))))
         (flush-output-port (process-stdin p)))
+      ;; The input and the result's slot are a bytevector the collector
+      ;; frees, and the exchange C made is read and freed with interrupts
+      ;; off: memory freed by a winder is freed twice when a guard with no
+      ;; clause for a condition raised inside re-enters to raise it again.
       (let* ([size (if bytes (bytevector-length bytes) 0)]
              [aligned (fxand (fx+ size 7) -8)]
-             [memory (foreign-alloc (fx+ aligned 8))]
-             [result (fx+ memory aligned)])
+             [memory (make-immobile-bytevector (fx+ aligned 8) 0)]
+             [base (object->reference-address memory)])
         (define (address s) (if s (stream-address s) 0))
-        (dynamic-wind
-          (lambda () (void))
-          (lambda ()
-            (foreign-set! 'uptr result 0 0)
-            (when bytes (%copy-in memory bytes size))
-            (let ([errno (%exchange (address (process-stdin-stream p)) memory size
-                           (address (process-stdout-stream p)) (address (process-stderr-stream p))
-                           result)])
-              (keep-live p)
-              (let ([exchange (foreign-ref 'uptr result 0)])
-                (define (take which present?)
-                  (and present?
-                       (let ([bv (make-bytevector (%exchange-size exchange which))])
-                         (%exchange-take exchange which bv)
-                         bv)))
-                (dynamic-wind
-                  void
-                  (lambda ()
-                    (unless (fx= errno 0) (raise-system-error who "poll" errno p))
-                    (let ([stdout (take 1 (process-stdout-stream p))]
-                          [stderr (take 2 (process-stderr-stream p))])
-                      (for-each (lambda (port) (when port (close-port port)))
-                        (list (process-stdin p) (process-stdout p) (process-stderr p)))
-                      (make-process-result (process-wait p) stdout stderr)))
-                  (lambda () (%exchange-free exchange))))))
-          (lambda () (foreign-free memory))))))
+        (when bytes (bytevector-copy! bytes 0 memory 0 size))
+        (let ([errno (%exchange (address (process-stdin-stream p)) base size
+                       (address (process-stdout-stream p)) (address (process-stderr-stream p))
+                       (fx+ base aligned))])
+          (keep-live p)
+          (let-values ([(stdout stderr)
+                        (with-interrupts-disabled
+                          (let ([exchange (bytevector-u64-native-ref memory aligned)])
+                            (define (take which present?)
+                              (and present? (fx= errno 0)
+                                   (let ([bv (make-bytevector (%exchange-size exchange which))])
+                                     (%exchange-take exchange which bv)
+                                     bv)))
+                            (let ([stdout (take 1 (process-stdout-stream p))]
+                                  [stderr (take 2 (process-stderr-stream p))])
+                              (%exchange-free exchange)
+                              (values stdout stderr))))])
+            (keep-live memory)
+            (unless (fx= errno 0) (raise-system-error who "poll" errno p))
+            (for-each (lambda (port) (when port (close-port port)))
+              (list (process-stdin p) (process-stdout p) (process-stderr p)))
+            (make-process-result (process-wait p) stdout stderr))))))
 
   (define run-process
     (case-lambda

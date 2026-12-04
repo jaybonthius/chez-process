@@ -27,11 +27,8 @@ typedef struct {
   int result[5];
 } spec;
 
-/* What differs between systems. Each returns 0 or an errno unless it says
-   otherwise. */
+/* Each returns 0 or an errno unless it says otherwise. */
 
-/* A stream's wake-up: written once by a closing thread, watched by every
-   thread blocked on the stream. */
 typedef struct {
   int watch, signal;
 } wake;
@@ -53,7 +50,6 @@ int sys_pty_set_size(int master, const char *name, const struct winsize *size, i
    gives its pid and the descriptor that becomes readable when it ends. */
 int sys_launch(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid, int *handle);
 
-/* The parts of a posix_spawn that are the same on every system. */
 int spawn_stdio_actions(const spec *s, int pipes[3][2], posix_spawn_file_actions_t *actions);
 int spawn_attributes(const spec *s, posix_spawnattr_t *attributes, short flags);
 

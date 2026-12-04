@@ -525,6 +525,8 @@
               (make-message-condition
                 (format "cannot run ~a: ~a" program (errno-message errno)))
               (make-irritants-condition (list program arguments)))))
+        ;; The child has opened the slave, and holds it from here on.
+        (when pty (release-held-slave! pty))
         (let* ([pid (fd 0)]
                [native (make-native-process (fd 1) pid)]
                [name (lambda (what) (format "process ~a ~a" pid what))]
@@ -778,10 +780,18 @@
       (assertion-violationf who "input needs stdin to be a pipe, not ~s" (options-stdin options)))
     (communicate who (spawn who program arguments options) input))
 
+  ;; The held slave, where the system needs one, is a stream only so that
+  ;; the collector closes it with a dropped pty.
   (define-record-type (pty %make-pty pty?)
     (nongenerative)
     (sealed #t)
-    (fields name input-port output-port reader writer))
+    (fields name input-port output-port reader writer (mutable held-slave)))
+
+  (define (release-held-slave! p)
+    (let ([s (pty-held-slave p)])
+      (when s
+        (pty-held-slave-set! p #f)
+        (%stream-close (stream-address s)))))
 
   (define %pty-open
     (foreign-procedure "chez_process_pty_open" (int int int int u8* u8* size_t) int))
@@ -798,15 +808,17 @@
        (for-each (lambda (n) (check 'open-pty dimension? n "a size from 0 to 65535"))
          (list rows columns x-pixels y-pixels))
        (release-dropped!)
-       (let* ([fds (make-bytevector 8 0)]
+       (let* ([fds (make-bytevector 12 0)]
               [name (make-bytevector 128 0)]
               [errno (%pty-open rows columns x-pixels y-pixels fds name (bytevector-length name))])
          (unless (fx= errno 0) (raise-system-error 'open-pty "posix_openpt" errno))
          (let* ([path (bytevector-c-string name)]
                 [reader (make-owned-stream 'open-pty (bytevector-s32-native-ref fds 0) #t)]
-                [writer (make-owned-stream 'open-pty (bytevector-s32-native-ref fds 4) #t)])
+                [writer (make-owned-stream 'open-pty (bytevector-s32-native-ref fds 4) #t)]
+                [held (bytevector-s32-native-ref fds 8)])
            (%make-pty path (stream-input-port (string-append path " input") reader)
-             (stream-output-port (string-append path " output") writer) reader writer)))]))
+             (stream-output-port (string-append path " output") writer) reader writer
+             (and (fx>= held 0) (make-owned-stream 'open-pty held #t)))))]))
 
   (define (check-pty who p) (check who pty? p "a pty"))
 
@@ -848,6 +860,7 @@
 
   (define (pty-close! p)
     (check-pty 'pty-close! p)
+    (release-held-slave! p)
     (close-port (pty-input-port p))
     (close-port (pty-output-port p)))
 

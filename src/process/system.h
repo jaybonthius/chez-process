@@ -43,8 +43,10 @@ int sys_pipe(int fds[2]);
 
 char **sys_environ(void);
 
+/* Sets a new pty's size; held is a descriptor of the slave the pty must
+   keep open until a child has opened it, or -1. */
 struct winsize;
-int sys_pty_set_size(int master, const char *name, const struct winsize *size);
+int sys_pty_set_size(int master, const char *name, const struct winsize *size, int *held);
 
 /* Starts the resolved program with the child's ends of the pipes, and
    gives its pid and the descriptor that becomes readable when it ends. */

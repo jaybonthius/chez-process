@@ -582,7 +582,8 @@ EXPORT int chez_process_pty_open(int rows, int columns, int x, int y, int *out, 
   }
   struct winsize size = {(unsigned short)rows, (unsigned short)columns, (unsigned short)x,
                          (unsigned short)y};
-  int error = sys_pty_set_size(master, name, &size);
+  int held;
+  int error = sys_pty_set_size(master, name, &size, &held);
   if (error) {
     close(master);
     return error;
@@ -592,10 +593,12 @@ EXPORT int chez_process_pty_open(int rows, int columns, int x, int y, int *out, 
     int e = errno;
     close(master);
     close_fd(writer);
+    close_fd(held);
     return e;
   }
   out[0] = master;
   out[1] = writer;
+  out[2] = held;
   return 0;
 }
 

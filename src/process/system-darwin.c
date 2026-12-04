@@ -60,14 +60,19 @@ char **sys_environ(void) {
   return *_NSGetEnviron();
 }
 
-/* XNU opens a size for a pty only once a slave has been opened: before
-   that, the master refuses TIOCSWINSZ. */
-int sys_pty_set_size(int master, const char *name, const struct winsize *size) {
+/* XNU refuses a size on the master until a slave is open, and clears it
+   whenever the slave is opened while no one holds it, so the slave is held
+   until a child has opened it. */
+int sys_pty_set_size(int master, const char *name, const struct winsize *size, int *held) {
   int slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
   if (slave < 0) return errno;
-  int error = ioctl(master, TIOCSWINSZ, size) < 0 ? errno : 0;
-  close(slave);
-  return error;
+  if (ioctl(master, TIOCSWINSZ, size) < 0) {
+    int error = errno;
+    close(slave);
+    return error;
+  }
+  *held = slave;
+  return 0;
 }
 
 /* The kqueue is the pidfd's counterpart: readable once the child ends, and

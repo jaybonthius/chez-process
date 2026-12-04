@@ -48,8 +48,9 @@ char **sys_environ(void) {
   return environ;
 }
 
-int sys_pty_set_size(int master, const char *name, const struct winsize *size) {
+int sys_pty_set_size(int master, const char *name, const struct winsize *size, int *held) {
   (void)name;
+  *held = -1;
   return ioctl(master, TIOCSWINSZ, size) < 0 ? errno : 0;
 }
 

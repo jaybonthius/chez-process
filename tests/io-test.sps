@@ -109,7 +109,10 @@
   (let* ([libdirs (apply string-append
                     (map (lambda (d) (string-append (car d) "::" (cdr d) ":")) (library-directories)))]
          [r (run-process (getenv "SCHEME") (list "--libdirs" libdirs "--script" "tests/fixtures/inherit.ss")
-              "in\n")])
+              "in\n"
+              (process-options
+                [environment (and sanitizer-preload
+                                  (cons (cons "LD_PRELOAD" sanitizer-preload) (environment-variables)))]))])
     (check (exit-status-success? (process-result-status r)))
     (check-equal? "out\nin\n" (utf8->string (process-result-stdout r)))
     (check-equal? "err\n" (utf8->string (process-result-stderr r)))))

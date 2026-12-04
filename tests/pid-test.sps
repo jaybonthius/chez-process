@@ -28,11 +28,15 @@
   (check-equal? #t (pid-alive? 1))
   (check-raises assertion-violation? (pid-alive? 0)))
 
+;; A child starts with this process's nice value, which a CI runner may
+;; have set below 0.
+(define own-nice (pid-priority (get-process-id)))
+
 (test "a process's nice value is read and set by its id"
   (let* ([p (spawn-process "sleep" '("60"))] [pid (process-id p)])
-    (check-equal? 0 (pid-priority pid))
-    (check-equal? #t (pid-set-priority! pid 10))
-    (check-equal? 10 (pid-priority pid))
+    (check-equal? own-nice (pid-priority pid))
+    (check-equal? #t (pid-set-priority! pid 19))
+    (check-equal? 19 (pid-priority pid))
     (process-kill! p)
     (process-wait p)
     (check-equal? #f (pid-priority pid))
@@ -40,7 +44,7 @@
 
 (test "raising a priority needs a privilege, so it raises a system error"
   (let ([p (spawn-process "sleep" '("60"))])
-    (check-raises system-error? (pid-set-priority! (process-id p) -5))
+    (check-raises system-error? (pid-set-priority! (process-id p) (max -20 (- own-nice 5))))
     (process-kill! p)
     (process-wait p)))
 

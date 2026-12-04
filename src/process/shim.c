@@ -1,5 +1,4 @@
 #define _GNU_SOURCE
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -12,24 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-/* glibc declares P_PIDFD only from 2.36, and as an enumerator, which
-   #ifndef cannot test; the value is the kernel's, which glibc passes
-   through. */
-#if !__GLIBC_PREREQ(2, 36)
-#include <linux/wait.h>
-#endif
 #include <termios.h>
 #include <unistd.h>
 
-#define EXPORT __attribute__((visibility("default")))
-
-extern char **environ;
+#include "system.h"
 
 #define NEGATED(e) (-(int64_t)(e))
 
@@ -40,7 +28,7 @@ extern char **environ;
 typedef struct {
   pthread_mutex_t mutex;
   int fd;
-  int wake;
+  wake wake;
   int pty;
   int users;
   atomic_int closing;
@@ -53,14 +41,14 @@ static int close_fd(int fd) {
 EXPORT stream *chez_process_stream_new(int fd, int pty) {
   stream *s = malloc(sizeof *s);
   if (!s) return NULL;
-  int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (wake < 0) {
+  int error = sys_wake_open(&s->wake);
+  if (error) {
     free(s);
+    errno = error;
     return NULL;
   }
   pthread_mutex_init(&s->mutex, NULL);
   s->fd = fd;
-  s->wake = wake;
   s->pty = pty;
   s->users = 0;
   atomic_init(&s->closing, 0);
@@ -88,9 +76,7 @@ EXPORT void chez_process_stream_close(stream *s) {
   pthread_mutex_lock(&s->mutex);
   if (!atomic_load(&s->closing)) {
     atomic_store(&s->closing, 1);
-    uint64_t one = 1;
-    ssize_t ignored = write(s->wake, &one, sizeof one);
-    (void)ignored;
+    sys_wake_signal(&s->wake);
     if (s->users == 0) {
       close_fd(s->fd);
       s->fd = -1;
@@ -101,13 +87,13 @@ EXPORT void chez_process_stream_close(stream *s) {
 
 EXPORT void chez_process_stream_free(stream *s) {
   chez_process_stream_close(s);
-  close_fd(s->wake);
+  sys_wake_close(&s->wake);
   pthread_mutex_destroy(&s->mutex);
   free(s);
 }
 
 static int await(stream *s, short events) {
-  struct pollfd fds[2] = {{s->fd, events, 0}, {s->wake, POLLIN, 0}};
+  struct pollfd fds[2] = {{s->fd, events, 0}, {s->wake.watch, POLLIN, 0}};
   for (;;) {
     if (atomic_load(&s->closing)) return 0;
     int n = poll(fds, 2, -1);
@@ -188,26 +174,6 @@ static int set_nonblocking(int fd) {
   int flags = fcntl(fd, F_GETFL);
   return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
-
-/* A spec gathers what Scheme passes, one call each, so that no call needs
-   more than a few arguments. */
-
-enum { STDIO_INHERIT, STDIO_NULL, STDIO_PIPE, STDIO_FD, STDIO_STDOUT, STDIO_PTY };
-
-typedef struct {
-  char **argv;
-  size_t argc, arg_capacity;
-  char **envp;
-  size_t envc, env_capacity;
-  int inherit_environment;
-  char *directory;
-  char *program;
-  char *pty;
-  int kind[3], fd[3];
-  int session;
-  int group;
-  int result[5];
-} spec;
 
 EXPORT spec *chez_process_spec_new(void) {
   spec *s = calloc(1, sizeof *s);
@@ -304,7 +270,7 @@ static const char *lookup(char **envp, const char *name) {
 static int resolve(const spec *s, char **out) {
   if (strchr(s->program, '/')) return (*out = strdup(s->program)) ? 0 : ENOMEM;
   if (!*s->program) return ENOENT;
-  const char *path = lookup(s->inherit_environment ? environ : s->envp, "PATH");
+  const char *path = lookup(s->inherit_environment ? sys_environ() : s->envp, "PATH");
   if (!path) path = "/bin:/usr/bin";
   int denied = 0;
   size_t length = strlen(s->program);
@@ -336,75 +302,16 @@ static int resolve(const spec *s, char **out) {
   return denied ? EACCES : ENOENT;
 }
 
-typedef int (*pidfd_spawn_function)(int *, const char *, const posix_spawn_file_actions_t *,
-                                    const posix_spawnattr_t *, char *const[], char *const[]);
-typedef pid_t (*pidfd_getpid_function)(int);
-
-/* Found at run time, so that the shared object also loads on a glibc older
-   than 2.39, which first had pidfd_spawn. The lookup names libc's handle:
-   RTLD_DEFAULT would resolve by the caller's address, which a tail call or
-   a constructor run by the dynamic loader makes the loader's own. */
-static pidfd_spawn_function pidfd_spawn_entry;
-static pidfd_getpid_function pidfd_getpid_entry;
-static pthread_once_t pidfd_spawn_once = PTHREAD_ONCE_INIT;
-
-static void find_pidfd_spawn(void) {
-  void *libc = dlopen("libc.so.6", RTLD_NOW | RTLD_NOLOAD);
-  if (!libc) return;
-  pidfd_spawn_function spawn = (pidfd_spawn_function)dlsym(libc, "pidfd_spawn");
-  pidfd_getpid_function getpid_of = (pidfd_getpid_function)dlsym(libc, "pidfd_getpid");
-  if (spawn && getpid_of) {
-    pidfd_spawn_entry = spawn;
-    pidfd_getpid_entry = getpid_of;
-  }
-  dlclose(libc);
-}
-
-EXPORT int chez_process_uses_pidfd_spawn(void) {
-  pthread_once(&pidfd_spawn_once, find_pidfd_spawn);
-  return pidfd_spawn_entry != NULL;
-}
-
-static int pidfd_open(pid_t pid) {
-  return (int)syscall(SYS_pidfd_open, pid, 0);
-}
-
 EXPORT int chez_process_spec_result(spec *s, int i) {
   return s->result[i];
 }
 
-/* The result lands in the spec, which is C memory, so that this call can
-   let collections run while it searches PATH and waits for the exec. */
-EXPORT int chez_process_spec_spawn(spec *s) {
-  int *out = s->result;
-  int pipes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
-  posix_spawn_file_actions_t actions;
-  posix_spawnattr_t attributes;
-  char *path = NULL;
-  int error = resolve(s, &path);
-  if (error) return error;
-  if ((error = posix_spawn_file_actions_init(&actions))) {
-    free(path);
-    return error;
-  }
-  if ((error = posix_spawnattr_init(&attributes))) {
-    posix_spawn_file_actions_destroy(&actions);
-    free(path);
-    return error;
-  }
-
-  for (int i = 0; i < 3 && !error; i++) {
-    if (s->kind[i] == STDIO_PIPE) {
-      if (pipe2(pipes[i], O_CLOEXEC) < 0) error = errno;
-    }
-  }
-
-  /* Opening the slave as a session leader with no controlling terminal
-     makes it the controlling terminal; glibc applies setsid before the file
-     actions. Standard input is wired last, so that the slave is on 0 while
-     standard output and error are taken from it. */
-  if (!error && s->pty)
-    error = posix_spawn_file_actions_addopen(&actions, 0, s->pty, O_RDWR, 0);
+/* Opening the slave as a session leader with no controlling terminal
+   makes it the controlling terminal. Standard input is wired last, so that
+   the slave is on 0 while standard output and error are taken from it. */
+int spawn_stdio_actions(const spec *s, int pipes[3][2], posix_spawn_file_actions_t *actions) {
+  int error = 0;
+  if (s->pty) error = posix_spawn_file_actions_addopen(actions, 0, s->pty, O_RDWR, 0);
   static const int order[3] = {1, 2, 0};
   for (int k = 0; k < 3 && !error; k++) {
     int i = order[k];
@@ -412,73 +319,62 @@ EXPORT int chez_process_spec_spawn(spec *s) {
       case STDIO_INHERIT:
         break;
       case STDIO_NULL:
-        error = posix_spawn_file_actions_addopen(&actions, i, "/dev/null",
+        error = posix_spawn_file_actions_addopen(actions, i, "/dev/null",
                                                  i == 0 ? O_RDONLY : O_WRONLY, 0);
         break;
       case STDIO_PIPE:
-        error = posix_spawn_file_actions_adddup2(&actions, pipes[i][i == 0 ? 0 : 1], i);
+        error = posix_spawn_file_actions_adddup2(actions, pipes[i][i == 0 ? 0 : 1], i);
         break;
       case STDIO_FD:
-        error = posix_spawn_file_actions_adddup2(&actions, s->fd[i], i);
+        error = posix_spawn_file_actions_adddup2(actions, s->fd[i], i);
         break;
       case STDIO_STDOUT:
-        error = posix_spawn_file_actions_adddup2(&actions, 1, 2);
+        error = posix_spawn_file_actions_adddup2(actions, 1, 2);
         break;
       case STDIO_PTY:
-        if (i != 0) error = posix_spawn_file_actions_adddup2(&actions, 0, i);
+        if (i != 0) error = posix_spawn_file_actions_adddup2(actions, 0, i);
         break;
     }
   }
-  if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
-  if (!error && s->directory) error = posix_spawn_file_actions_addchdir_np(&actions, s->directory);
+  return error;
+}
 
-  /* Chez ignores SIGPIPE, and an ignored signal stays ignored across exec;
-     a mask blocked for signalfd would be inherited too. */
-  short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+/* Chez ignores SIGPIPE, and an ignored signal stays ignored across exec;
+   a mask blocked for signalfd would be inherited too. */
+int spawn_attributes(const spec *s, posix_spawnattr_t *attributes, short flags) {
   sigset_t all, none;
   /* Not sigfillset, which leaves out glibc's internal signals: glibc 2.34 to
      2.37's posix_spawn ignores those in the child unless they are named. */
   memset(&all, 0xff, sizeof all);
   sigemptyset(&none);
-  if (!error) error = posix_spawnattr_setsigdefault(&attributes, &all);
-  if (!error) error = posix_spawnattr_setsigmask(&attributes, &none);
+  flags |= POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+  int error = posix_spawnattr_setsigdefault(attributes, &all);
+  if (!error) error = posix_spawnattr_setsigmask(attributes, &none);
   if (s->session) {
     flags |= POSIX_SPAWN_SETSID;
   } else if (s->group >= 0) {
     flags |= POSIX_SPAWN_SETPGROUP;
-    if (!error) error = posix_spawnattr_setpgroup(&attributes, s->group);
+    if (!error) error = posix_spawnattr_setpgroup(attributes, s->group);
   }
-  if (!error) error = posix_spawnattr_setflags(&attributes, flags);
+  if (!error) error = posix_spawnattr_setflags(attributes, flags);
+  return error;
+}
 
-  char **envp = s->inherit_environment ? environ : (s->envp ? s->envp : (char *[]){NULL});
+/* The result lands in the spec, which is C memory, so that this call can
+   let collections run while it searches PATH and waits for the exec. */
+EXPORT int chez_process_spec_spawn(spec *s) {
+  int *out = s->result;
+  int pipes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+  char *path = NULL;
+  int error = resolve(s, &path);
+  if (error) return error;
+  for (int i = 0; i < 3 && !error; i++) {
+    if (s->kind[i] == STDIO_PIPE) error = sys_pipe(pipes[i]);
+  }
+  char **envp = s->inherit_environment ? sys_environ() : (s->envp ? s->envp : (char *[]){NULL});
   pid_t pid = -1;
-  int pidfd = -1;
-  if (!error) {
-    pthread_once(&pidfd_spawn_once, find_pidfd_spawn);
-    if (pidfd_spawn_entry) {
-      error = pidfd_spawn_entry(&pidfd, path, &actions, &attributes, s->argv, envp);
-      if (!error && (pid = pidfd_getpid_entry(pidfd)) < 0) {
-        error = errno;
-        siginfo_t info;
-        syscall(SYS_pidfd_send_signal, pidfd, SIGKILL, NULL, 0);
-        while (waitid(P_PIDFD, pidfd, &info, WEXITED) < 0 && errno == EINTR) {}
-        close(pidfd);
-        pidfd = -1;
-      }
-    } else {
-      error = posix_spawn(&pid, path, &actions, &attributes, s->argv, envp);
-      /* The child cannot be reaped before this, so its pid is not reused. A
-         child no pidfd can follow is ended here rather than left a zombie. */
-      if (!error && (pidfd = pidfd_open(pid)) < 0) {
-        error = errno;
-        kill(pid, SIGKILL);
-        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
-      }
-    }
-  }
-
-  posix_spawn_file_actions_destroy(&actions);
-  posix_spawnattr_destroy(&attributes);
+  int handle = -1;
+  if (!error) error = sys_launch(s, path, envp, pipes, &pid, &handle);
   free(path);
 
   for (int i = 0; i < 3; i++) {
@@ -494,39 +390,17 @@ EXPORT int chez_process_spec_spawn(spec *s) {
     out[2 + i] = parent_end;
   }
   out[0] = pid;
-  out[1] = pidfd;
+  out[1] = handle;
   return error;
 }
 
-EXPORT int chez_process_await(int pidfd, int timeout) {
-  struct pollfd fd = {pidfd, POLLIN, 0};
+EXPORT int chez_process_await(int handle, int timeout) {
+  struct pollfd fd = {handle, POLLIN, 0};
   for (;;) {
     int n = poll(&fd, 1, timeout);
     if (n >= 0) return n;
     if (errno != EINTR) return -errno;
   }
-}
-
-EXPORT int chez_process_reap(int pidfd, int *out) {
-  siginfo_t info;
-  memset(&info, 0, sizeof info);
-  int r;
-  do r = waitid(P_PIDFD, pidfd, &info, WEXITED | WNOHANG);
-  while (r < 0 && errno == EINTR);
-  if (r < 0) return errno;
-  switch (info.si_code) {
-    case CLD_EXITED: out[0] = 1; break;
-    case CLD_KILLED: out[0] = 2; break;
-    case CLD_DUMPED: out[0] = 3; break;
-    default: out[0] = 0; break;
-  }
-  if (info.si_pid == 0) out[0] = 0;
-  out[1] = info.si_status;
-  return 0;
-}
-
-EXPORT int chez_process_signal(int pidfd, int signal) {
-  return syscall(SYS_pidfd_send_signal, pidfd, signal, NULL, 0) < 0 ? errno : 0;
 }
 
 EXPORT int chez_process_signal_group(int group, int signal) {
@@ -622,7 +496,7 @@ EXPORT int chez_process_exchange(stream *in, const char *input, size_t input_siz
       if (!open[i]) continue;
       fds[n] = (struct pollfd){streams[i]->fd, i == 0 ? POLLOUT : POLLIN, 0};
       map[n++] = i;
-      fds[n] = (struct pollfd){streams[i]->wake, POLLIN, 0};
+      fds[n] = (struct pollfd){streams[i]->wake.watch, POLLIN, 0};
       map[n++] = -1 - i;
     }
     int r = poll(fds, n, -1);
@@ -753,20 +627,6 @@ EXPORT int chez_process_pty_foreground(stream *s) {
   int r = g < 0 ? -errno : g;
   leave(s);
   return r;
-}
-
-/* Probing what the library needs from the kernel, so that an old one fails
-   when the library loads rather than at the first spawn. */
-EXPORT int chez_process_probe(void) {
-  int fd = pidfd_open(getpid());
-  if (fd < 0) return errno;
-  siginfo_t info;
-  /* Linux before 5.4 does not know P_PIDFD and says EINVAL; a later one
-     says ECHILD, since this process is not its own child. */
-  int r = waitid(P_PIDFD, fd, &info, WEXITED | WNOHANG);
-  int e = r < 0 && errno != ECHILD ? errno : 0;
-  close(fd);
-  return e;
 }
 
 EXPORT void chez_process_strerror(int e, char *into, size_t size) {

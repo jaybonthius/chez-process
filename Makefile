@@ -16,8 +16,10 @@ CFLAGS ?= -O2
 # The deployment target makes a call newer than the README's floor fail the
 # build rather than the load.
 ifeq ($(shell uname -s),Darwin)
+SYSTEM := darwin
 SHARED := -dynamiclib -mmacosx-version-min=11.0 -Werror=unguarded-availability
 else
+SYSTEM := linux
 SHARED := -fPIC -shared
 endif
 SHARED_CFLAGS := -std=gnu11 $(SHARED) -fvisibility=hidden -Wall -Wextra -pthread
@@ -35,9 +37,9 @@ SANITIZE_ENV := ASAN_OPTIONS=detect_leaks=0 \
 build: $(SHARED_OBJECT) $(SLOW_ACCESS)
 	$(CAP) $(SCHEME) -q --script build.ss $(OBJ)
 
-$(SHARED_OBJECT): src/process/shim.c
+$(SHARED_OBJECT): src/process/shim.c src/process/system-$(SYSTEM).c src/process/system.h
 	@mkdir -p $(@D)
-	$(CAP) $(CC) $(CFLAGS) $(SHARED_CFLAGS) -o $@ $< -ldl
+	$(CAP) $(CC) $(CFLAGS) $(SHARED_CFLAGS) -o $@ src/process/shim.c src/process/system-$(SYSTEM).c -ldl
 
 $(SLOW_ACCESS): tests/fixtures/slow-access.c
 	@mkdir -p $(@D)

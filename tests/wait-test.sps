@@ -101,12 +101,20 @@
     (process-wait member)
     (process-wait leader)))
 
+(define session-and-group-script
+  "(load-shared-object #f)
+   (write (list ((foreign-procedure \"getsid\" (int) int) 0) ((foreign-procedure \"getpgrp\" () int))))")
+
+;; ps has no session column on macOS, so a Chez child asks the system.
 (test "a new session leads its own group, and an ordinary child stays in ours"
-  (let ([p (spawn-process "sh" '("-c" "ps -o sid= -o pgid= -p $$") (process-options [new-session #t]))])
-    (check-equal? (process-id p) (process-group-id p))
-    (let ([fields (read (open-input-string (string-append "(" (read-all-text (process-stdout p)) ")")))])
-      (check-equal? (list (process-id p) (process-id p)) fields))
-    (process-wait p))
+  (let* ([dir (temporary-directory)] [script (string-append dir "/session.ss")])
+    (call-with-output-file script (lambda (out) (display session-and-group-script out)))
+    (let ([p (spawn-process (getenv "SCHEME") (list "--script" script) (process-options [new-session #t]))])
+      (check-equal? (process-id p) (process-group-id p))
+      (check-equal? (list (process-id p) (process-id p))
+        (read (open-input-string (read-all-text (process-stdout p)))))
+      (process-wait p))
+    (remove-tree dir))
   (let ([p (spawn-process "true" '())])
     (check (not (eqv? (process-id p) (process-group-id p))))
     (process-wait p)))

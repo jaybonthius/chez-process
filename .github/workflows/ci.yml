@@ -24,27 +24,3 @@ jobs:
         run: make sanitize
         timeout-minutes: 15
 
-  probe:
-    name: probe ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-26, macos-26-intel]
-    steps:
-      - uses: actions/checkout@v7
-      - run: cc -mmacosx-version-min=11.0 -Wall -o probe ci/probe.c && ./probe
-      - run: |
-          set -x
-          ps -o sid= -p $$ || true
-          ps -o sess= -p $$ || true
-          python3 -c 'import os; print(os.getsid(0))' || true
-          perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c 'ps -o pgid= -p $$; echo perl-setsid-ok' || true
-          mkdir -p t/d && touch t/d/a && ln -s d/a t/l && ln -s d t/ld && ln -s missing t/broken
-          (cd t && find . -xtype f -print) || true
-          (cd t && find . \( -type f -o -type l \) -print0 | tr '\0' '\n') || true
-          touch -t 202001021530 t/d/a && ls -l t/d/a
-          setsid true || true
-          timeout 1 true || true
-          command -v rg difft ruff basedpyright python3 zsh fish socat || true

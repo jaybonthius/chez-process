@@ -61,6 +61,16 @@
     (check (spawn-error? c))
     (check-equal? 2 (system-error-errno c))))
 
+(test "a relative program runs from the directory given"
+  (let ([dir (temporary-directory)])
+    (mkdir (string-append dir "/bin"))
+    (call-with-output-file (string-append dir "/bin/here") (lambda (out) (display "#!/bin/sh\necho here\n" out)))
+    (chmod (string-append dir "/bin/here") #o755)
+    (check-equal? "here\n"
+      (utf8->string
+        (process-result-stdout (run-process "bin/here" '() #f (process-options [directory dir])))))
+    (remove-tree dir)))
+
 (test "a name without a slash is searched in the child's PATH"
   (let ([dir (temporary-directory)])
     (call-with-output-file (string-append dir "/greet") (lambda (out) (display "#!/bin/sh\necho greeted\n" out)))
@@ -90,6 +100,10 @@
     (check (string-contains? (condition-message c) "No such file")))
   (check (spawn-error? (raised (lambda () (spawn-process "/etc/passwd" '())))))
   (check (spawn-error? (raised (lambda () (spawn-process "" '()))))))
+
+(test "a thousand children that end at once are each waited for"
+  (do ([i 0 (fx+ i 1)]) ((fx= i 1000))
+    (check-equal? 0 (exit-status-code (process-wait (spawn-process "true" '() (process-options [stdin 'null] [stdout 'null] [stderr 'null])))))))
 
 (test "every exit code comes back"
   (for-each

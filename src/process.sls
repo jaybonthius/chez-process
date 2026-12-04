@@ -9,7 +9,7 @@
     process-stderr process-wait process-status process-signal! process-group-signal!
     process-group-alive? process-kill!
 
-    pid-signal! pid-priority pid-set-priority!
+    pid-signal! pid-alive? pid-priority pid-set-priority!
 
     exit-status? exit-status-code exit-status-signal exit-status-core-dumped?
     exit-status-success?
@@ -27,11 +27,6 @@
   ;; with the dynamic linker's message, or at the first spawn.
   (define minimum-glibc '(2 34))
 
-  (define glibc
-    (guard (c [(error? c)
-               (errorf 'process "needs Linux with glibc ~{~a~^.~} or later" minimum-glibc)])
-      (load-shared-object "libc.so.6")))
-
   (define (version-numbers text)
     (let loop ([i 0] [start 0] [acc '()])
       (cond
@@ -42,12 +37,15 @@
         [else (loop (+ i 1) start acc)])))
 
   (define glibc-checked
-    (let ([version (version-numbers ((foreign-procedure "gnu_get_libc_version" () string)))])
-      (unless (and (for-all number? version) (pair? (cdr version))
-                   (or (> (car version) (car minimum-glibc))
-                       (and (= (car version) (car minimum-glibc))
-                            (>= (cadr version) (cadr minimum-glibc)))))
-        (errorf 'process "needs glibc ~{~a~^.~} or later, not ~{~a~^.~}" minimum-glibc version))))
+    (begin
+      (load-shared-object #f)
+      (when (foreign-entry? "gnu_get_libc_version")
+        (let ([version (version-numbers ((foreign-procedure "gnu_get_libc_version" () string)))])
+          (unless (and (for-all number? version) (pair? (cdr version))
+                       (or (> (car version) (car minimum-glibc))
+                           (and (= (car version) (car minimum-glibc))
+                                (>= (cadr version) (cadr minimum-glibc)))))
+            (errorf 'process "needs glibc ~{~a~^.~} or later, not ~{~a~^.~}" minimum-glibc version))))))
 
   ;; The shared object is built beside this library's compiled object, or,
   ;; for a program that keeps compiled code out of the library's folder,
@@ -97,7 +95,7 @@
   (define kernel-checked
     (let ([errno ((foreign-procedure "chez_process_probe" () int))])
       (unless (fx= errno 0)
-        (errorf 'process "needs Linux 5.4 or later for process file descriptors: ~a"
+        (errorf 'process "needs ~a: ~a" ((foreign-procedure "chez_process_requirement" () string))
           (errno-message errno)))))
 
   (define-syntax check
@@ -125,8 +123,10 @@
       (do ([k 0 (fx+ k 1)]) ((fx= k n) (utf8->string bv))
         (bytevector-u8-set! bv k (foreign-ref 'unsigned-8 address k)))))
 
+  (define %environ (foreign-procedure "chez_process_environ" () uptr))
+
   (define (environment-variables)
-    (let ([environ (foreign-ref 'uptr (foreign-entry "environ") 0)]
+    (let ([environ (%environ)]
           [size (foreign-sizeof 'uptr)])
       (let loop ([i 0] [acc '()])
         (let ([entry (foreign-ref 'uptr environ (fx* i size))])
@@ -189,7 +189,7 @@
     (let-values ([(address errno) (%stream-new fd pty?)])
       (when (eqv? address 0)
         (%close fd)
-        (raise-system-error who "eventfd" errno))
+        (raise-system-error who "stream" errno))
       (let ([s (make-stream address)])
         (stream-guardian s address)
         s)))
@@ -339,16 +339,17 @@
                #'(let* ([temporary value] ...) (options-from argument ...)))))]
         [_ (syntax-violation 'process-options "expected (process-options [name value] ...)" x)])))
 
-  ;; The pidfd is closed once the status is known and no thread is polling
-  ;; it: open pidfds are copied into every later child's descriptor table,
-  ;; and spawning slows as they accumulate. The guardian returns this, never
-  ;; the process, which would stay reachable through it. The process's mutex
-  ;; guards the mutable fields.
+  ;; The handle, a descriptor that becomes readable when the process ends,
+  ;; is closed once the status is known and no thread is polling it: open
+  ;; descriptors are copied into every later child's descriptor table on
+  ;; Linux, and spawning slows as they accumulate. The guardian returns
+  ;; this, never the process, which would stay reachable through it. The
+  ;; process's mutex guards the mutable fields.
   (define-record-type native-process
     (nongenerative)
     (sealed #t)
-    (fields (mutable pidfd) (mutable status) (mutable pollers) mutex)
-    (protocol (lambda (new) (lambda (pidfd) (new pidfd #f 0 (make-mutex))))))
+    (fields (mutable handle) pid (mutable status) (mutable pollers) mutex)
+    (protocol (lambda (new) (lambda (handle pid) (new handle pid #f 0 (make-mutex))))))
 
   (define-record-type (process %make-process process?)
     (nongenerative)
@@ -362,14 +363,21 @@
   (define process-guardian (make-guardian))
 
   (define %await (foreign-procedure __collect_safe "chez_process_await" (int int) int))
-  (define %reap (foreign-procedure "chez_process_reap" (int u8*) int))
+  (define %reap (foreign-procedure "chez_process_reap" (int int boolean uptr) int))
+  ;; After its handle is readable, a process on macOS may not yet have
+  ;; finished ending, which can block; the wait lets other threads collect.
+  (define %reap-ended (foreign-procedure __collect_safe "chez_process_reap" (int int boolean uptr) int))
 
-  ;; The caller holds the native process's mutex.
-  (define (reap who n)
+  ;; The caller holds the native process's mutex. ended? is true once the
+  ;; handle has been seen readable.
+  (define (reap who n ended?)
     (let ([status
            (or (native-process-status n)
-               (let* ([out (make-bytevector 8 0)] [errno (%reap (native-process-pidfd n) out)])
-                 (unless (fx= errno 0) (raise-system-error who "waitid" errno))
+               (let* ([out (make-immobile-bytevector 8 0)]
+                      [errno ((if ended? %reap-ended %reap) (native-process-handle n) (native-process-pid n)
+                               ended? (object->reference-address out))])
+                 (keep-live out)
+                 (unless (fx= errno 0) (raise-system-error who "wait" errno))
                  (let ([kind (bytevector-s32-native-ref out 0)]
                        [value (bytevector-s32-native-ref out 4)])
                    (and (not (fx= kind 0))
@@ -378,14 +386,14 @@
                                           (make-exit-status #f value (fx= kind 3)))])
                           (native-process-status-set! n status)
                           status)))))])
-      (release-pidfd! n)
+      (release-handle! n)
       status))
 
-  (define (release-pidfd! n)
+  (define (release-handle! n)
     (when (and (native-process-status n) (fx= (native-process-pollers n) 0)
-               (native-process-pidfd n))
-      (%close (native-process-pidfd n))
-      (native-process-pidfd-set! n #f)))
+               (native-process-handle n))
+      (%close (native-process-handle n))
+      (native-process-handle-set! n #f)))
 
   ;; A dropped process still running is kept here, so that it leaves no
   ;; zombie once it exits. Taking from a guardian is not atomic, so threads
@@ -403,12 +411,12 @@
         (filter
           (lambda (n)
             (with-mutex (native-process-mutex n)
-              (and (native-process-pidfd n)
+              (and (native-process-handle n)
                    (not (guard (c [(system-error? c)
                                    (native-process-status-set! n c)
-                                   (release-pidfd! n)
+                                   (release-handle! n)
                                    #t])
-                          (reap 'spawn-process n))))))
+                          (reap 'spawn-process n #f))))))
           pending-processes))))
 
   (define %spec-new (foreign-procedure "chez_process_spec_new" () uptr))
@@ -512,13 +520,13 @@
         (unless (fx= errno 0)
           (raise
             (condition
-              (make-spawn-error errno "posix_spawn" program)
+              (make-spawn-error errno "spawn" program)
               (make-who-condition who)
               (make-message-condition
                 (format "cannot run ~a: ~a" program (errno-message errno)))
               (make-irritants-condition (list program arguments)))))
         (let* ([pid (fd 0)]
-               [native (make-native-process (fd 1))]
+               [native (make-native-process (fd 1) pid)]
                [name (lambda (what) (format "process ~a ~a" pid what))]
                [registered? #f])
           ;; A child already runs: if wrapping it fails, it is still reaped.
@@ -557,7 +565,7 @@
 
   (define (reap! who p)
     (let ([n (process-native p)])
-      (with-mutex (native-process-mutex n) (reap who n))))
+      (with-mutex (native-process-mutex n) (reap who n #f))))
 
   (define (await who p milliseconds)
     (let ([n (process-native p)])
@@ -566,13 +574,13 @@
                 (begin
                   (native-process-pollers-set! n (fx+ (native-process-pollers n) 1))
                   #f)))
-          (let ([ready (%await (native-process-pidfd n) milliseconds)])
+          (let ([ready (%await (native-process-handle n) milliseconds)])
             (with-mutex (native-process-mutex n)
               (native-process-pollers-set! n (fx- (native-process-pollers n) 1))
               (cond
-                [(fx< ready 0) (release-pidfd! n) (raise-system-error who "poll" (fx- ready) p)]
-                [(fx= ready 0) (release-pidfd! n) #f]
-                [else (reap who n)]))))))
+                [(fx< ready 0) (release-handle! n) (raise-system-error who "wait" (fx- ready) p)]
+                [(fx= ready 0) (release-handle! n) #f]
+                [else (reap who n #t)]))))))
 
   (define (duration->milliseconds who timeout)
     (check who (lambda (t) (and (time? t) (eq? (time-type t) 'time-duration)
@@ -594,7 +602,7 @@
     (check-process 'process-status p)
     (reap! 'process-status p))
 
-  (define %signal (foreign-procedure "chez_process_signal" (int int) int))
+  (define %signal (foreign-procedure "chez_process_signal" (int int int) int))
   (define %signal-group (foreign-procedure "chez_process_signal_group" (int int) int))
   ;; #f when the process has already ended: signalling races with its end,
   ;; and an exited process is never confused with one that reused its id.
@@ -604,11 +612,11 @@
       (let ([n (process-native p)])
         (with-mutex (native-process-mutex n)
           (and (not (native-process-status n))
-               (let ([errno (%signal (native-process-pidfd n) number)])
+               (let ([errno (%signal (native-process-handle n) (native-process-pid n) number)])
                (cond
                  [(fx= errno 0) #t]
                  [(fx= errno esrch) #f]
-                 [else (raise-system-error 'process-signal! "pidfd_send_signal" errno p)])))))))
+                 [else (raise-system-error 'process-signal! "signal" errno p)])))))))
 
   (define (process-kill! p) (process-signal! p 'kill))
 
@@ -654,6 +662,17 @@
         [(fx= errno 0) #t]
         [(fx= errno esrch) #f]
         [else (raise-system-error 'pid-signal! "kill" errno pid)])))
+
+  ;; A zombie counts as alive, and so does a process of another user, which
+  ;; cannot be signalled.
+  (define (pid-alive? pid)
+    (check-pid 'pid-alive? pid)
+    (let ([errno (%kill pid 0)])
+      (cond
+        [(fx= errno 0) #t]
+        [(fx= errno eperm) #t]
+        [(fx= errno esrch) #f]
+        [else (raise-system-error 'pid-alive? "kill" errno pid)])))
 
   (define (pid-priority pid)
     (check-pid 'pid-priority pid)

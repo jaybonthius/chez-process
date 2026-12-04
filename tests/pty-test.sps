@@ -52,6 +52,21 @@
     (check (exit-status-success? (process-wait p)))
     (pty-close! pty)))
 
+(test "a child in a pty has it as its controlling terminal"
+  (let* ([pty (open-pty 24 80)]
+         [p (spawn-process "sh" '("-c" "exec 3</dev/tty && echo controlling") (process-options [pty pty]))])
+    (check (string-contains? (read-all-text (pty-input-port pty)) "controlling"))
+    (check (exit-status-success? (process-wait p)))
+    (pty-close! pty)))
+
+(test "a child in a pty that cannot start is a spawn error"
+  (let* ([pty (open-pty 24 80)]
+         [c (guard (c [#t c]) (spawn-process "pwd" '() (process-options [pty pty] [directory "/no/such/dir"])))])
+    (check (spawn-error? c))
+    (check-equal? 2 (system-error-errno c))
+    (check (spawn-error? (guard (c [#t c]) (spawn-process "no-such-program-xyz" '() (process-options [pty pty])))))
+    (pty-close! pty)))
+
 (test "the end of the session is the end of the pty's input"
   (let* ([pty (open-pty 24 80)]
          [p (spawn-process "echo" '("bye") (process-options [pty pty]))])

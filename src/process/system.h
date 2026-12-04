@@ -43,6 +43,9 @@ int sys_pipe(int fds[2]);
 
 char **sys_environ(void);
 
+struct winsize;
+int sys_pty_set_size(int master, const char *name, const struct winsize *size);
+
 /* Starts the resolved program with the child's ends of the pipes, and
    gives its pid and the descriptor that becomes readable when it ends. */
 int sys_launch(const spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid,

@@ -101,8 +101,18 @@
 (test "the child gets only standard input, output and error"
   (let ([held (map (lambda (i) (open-file-input-port "/dev/null")) (iota 12))])
     (let ([fds (map string->number (lines (output-of "ls" '("/dev/fd/"))))])
-      (check (for-all (lambda (fd) (< fd 4)) fds)))
+      ;; ls holds one or two descriptors of its own while it lists them.
+      (check (for-all (lambda (fd) (< fd 5)) fds)))
     (for-each close-port held)))
+
+(test "inherited standard streams reach the child"
+  (let* ([libdirs (apply string-append
+                    (map (lambda (d) (string-append (car d) "::" (cdr d) ":")) (library-directories)))]
+         [r (run-process (getenv "SCHEME") (list "--libdirs" libdirs "--script" "tests/fixtures/inherit.ss")
+              "in\n")])
+    (check (exit-status-success? (process-result-status r)))
+    (check-equal? "out\nin\n" (utf8->string (process-result-stdout r)))
+    (check-equal? "err\n" (utf8->string (process-result-stderr r)))))
 
 (test "ports of a finished process close their descriptors"
   (let ([before (open-descriptors)])

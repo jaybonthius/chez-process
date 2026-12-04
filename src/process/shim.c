@@ -275,7 +275,8 @@ static int resolve(const spec *s, char **out) {
   int denied = 0;
   size_t length = strlen(s->program);
   for (const char *p = path;; p++) {
-    const char *end = strchrnul(p, ':');
+    const char *end = p;
+    while (*end && *end != ':') end++;
     size_t dir = end - p;
     char *candidate = malloc(dir + length + 3);
     if (!candidate) return ENOMEM;
@@ -581,10 +582,10 @@ EXPORT int chez_process_pty_open(int rows, int columns, int x, int y, int *out, 
   }
   struct winsize size = {(unsigned short)rows, (unsigned short)columns, (unsigned short)x,
                          (unsigned short)y};
-  if (ioctl(master, TIOCSWINSZ, &size) < 0) {
-    int e = errno;
+  int error = sys_pty_set_size(master, name, &size);
+  if (error) {
     close(master);
-    return e;
+    return error;
   }
   int writer = fcntl(master, F_DUPFD_CLOEXEC, 0);
   if (writer < 0 || set_nonblocking(master) < 0) {
@@ -629,7 +630,25 @@ EXPORT int chez_process_pty_foreground(stream *s) {
   return r;
 }
 
+/* glibc's strerror_r returns the message, which need not be in the
+   buffer; the POSIX one returns 0 and fills the buffer. */
+static const char *message_of(char *returned, char *buffer) {
+  (void)buffer;
+  return returned;
+}
+
+static const char *message_in(int returned, char *buffer) {
+  (void)returned;
+  return buffer;
+}
+
 EXPORT void chez_process_strerror(int e, char *into, size_t size) {
-  char message[256];
-  snprintf(into, size, "%s", strerror_r(e, message, sizeof message));
+  char message[256] = "";
+  snprintf(into, size, "%s",
+           _Generic(strerror_r(e, message, sizeof message), char *: message_of, default: message_in)(
+               strerror_r(e, message, sizeof message), message));
+}
+
+EXPORT char **chez_process_environ(void) {
+  return sys_environ();
 }

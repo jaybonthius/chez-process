@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 /* glibc declares P_PIDFD only from 2.36, and as an enumerator, which
@@ -45,6 +46,11 @@ int sys_pipe(int fds[2]) {
 
 char **sys_environ(void) {
   return environ;
+}
+
+int sys_pty_set_size(int master, const char *name, const struct winsize *size) {
+  (void)name;
+  return ioctl(master, TIOCSWINSZ, size) < 0 ? errno : 0;
 }
 
 typedef int (*pidfd_spawn_function)(int *, const char *, const posix_spawn_file_actions_t *,
@@ -128,7 +134,11 @@ int sys_launch(const spec *s, const char *path, char **envp, int pipes[3][2], pi
   return error;
 }
 
-EXPORT int chez_process_reap(int pidfd, int *out) {
+/* A pidfd becomes readable only once the child is a zombie, so a reap
+   never needs to wait. */
+EXPORT int chez_process_reap(int pidfd, int pid, int block, int *out) {
+  (void)pid;
+  (void)block;
   siginfo_t info;
   memset(&info, 0, sizeof info);
   int r;
@@ -146,7 +156,8 @@ EXPORT int chez_process_reap(int pidfd, int *out) {
   return 0;
 }
 
-EXPORT int chez_process_signal(int pidfd, int signal) {
+EXPORT int chez_process_signal(int pidfd, int pid, int signal) {
+  (void)pid;
   return syscall(SYS_pidfd_send_signal, pidfd, signal, NULL, 0) < 0 ? errno : 0;
 }
 
@@ -162,4 +173,8 @@ EXPORT int chez_process_probe(void) {
   int e = r < 0 && errno != ECHILD ? errno : 0;
   close(fd);
   return e;
+}
+
+EXPORT const char *chez_process_requirement(void) {
+  return "Linux 5.4 or later with glibc 2.34 or later";
 }

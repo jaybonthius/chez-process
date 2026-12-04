@@ -62,7 +62,7 @@ char **sys_environ(void) {
 
 /* XNU refuses a size on the master until a slave is open, and clears it
    whenever the slave is opened while no one holds it, so the slave is held
-   until a child has opened it. */
+   and given to the first child. */
 int sys_pty_set_size(int master, const char *name, const struct winsize *size, int *held) {
   int slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
   if (slave < 0) return errno;
@@ -136,7 +136,7 @@ static int move_to(int from, int to) {
 
 /* Runs in the child of a fork in a threaded process, so it makes only
    async-signal-safe calls, on values made before the fork. */
-static void start_child(const spec *s, const char *path, char **envp, int pipes[3][2], int report) {
+static void start_child(const spec *s, const char *path, char **envp, int pipes[3][2], int report, int go) {
   if (s->session || s->pty) {
     setsid();
   } else if (s->group >= 0) {
@@ -144,7 +144,7 @@ static void start_child(const spec *s, const char *path, char **envp, int pipes[
   }
   int failed = 0;
   if (s->pty) {
-    int slave = open(s->pty, O_RDWR);
+    int slave = s->pty_slave >= 0 ? s->pty_slave : open(s->pty, O_RDWR);
     if (slave < 0 || move_to(slave, 0) < 0) failed = 1;
     if (slave > 0) close(slave);
     /* Opening the slave may already have made it the controlling
@@ -189,6 +189,8 @@ static void start_child(const spec *s, const char *path, char **envp, int pipes[
     sigset_t none;
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, NULL);
+    char ignored;
+    while (read(go, &ignored, 1) < 0 && errno == EINTR) {}
     for (int fd = getdtablesize() - 1; fd > 2; fd--) {
       if (fd != report) close(fd);
     }
@@ -206,18 +208,32 @@ static void start_child(const spec *s, const char *path, char **envp, int pipes[
    directory takes this path too: posix_spawn has been seen to report a
    false ENOENT for it. The child writes its errno to a close-on-exec pipe
    if it fails before the exec, so a failure is the spawn's, as with
-   posix_spawn. */
-static int fork_spawn(const spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid) {
-  int report[2];
+   posix_spawn.
+   The child execs only once the parent has closed its copy of a held
+   slave: the last close of a slave waits for the master to read what the
+   child wrote, which a parent closing its own copy cannot wait for, so
+   the last close must be the child's. */
+static int fork_spawn(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid) {
+  int report[2], go[2];
   int error = sys_pipe(report);
   if (error) return error;
+  if ((error = sys_pipe(go))) {
+    close_both(report);
+    return error;
+  }
   sigset_t all, old;
   sigfillset(&all);
   pthread_sigmask(SIG_SETMASK, &all, &old);
   pid_t child = fork();
-  if (child == 0) start_child(s, path, envp, pipes, report[1]);
+  if (child == 0) start_child(s, path, envp, pipes, report[1], go[0]);
   error = child < 0 ? errno : 0;
   pthread_sigmask(SIG_SETMASK, &old, NULL);
+  if (s->pty_slave >= 0) {
+    close(s->pty_slave);
+    s->pty_slave = -1;
+  }
+  close(go[0]);
+  close(go[1]);
   close(report[1]);
   if (!error) {
     int child_error;
@@ -241,8 +257,7 @@ static int fork_spawn(const spec *s, const char *path, char **envp, int pipes[3]
   return error;
 }
 
-int sys_launch(const spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid,
-               int *handle) {
+int sys_launch(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid, int *handle) {
   *pid = -1;
   int error = s->pty || (path[0] != '/' && s->directory)
                   ? fork_spawn(s, path, envp, pipes, pid)

@@ -428,6 +428,8 @@
   (define %spec-program (foreign-procedure "chez_process_spec_program" (uptr u8*) int))
   (define %spec-directory (foreign-procedure "chez_process_spec_directory" (uptr u8*) int))
   (define %spec-pty (foreign-procedure "chez_process_spec_pty" (uptr u8*) int))
+  (define %spec-pty-slave (foreign-procedure "chez_process_spec_pty_slave" (uptr int) void))
+  (define %stream-take (foreign-procedure "chez_process_stream_take" (uptr) int))
   (define %spec-stdio (foreign-procedure "chez_process_spec_stdio" (uptr int int int) void))
   (define %spec-session (foreign-procedure "chez_process_spec_session" (uptr boolean int) void))
   (define %spec-spawn (foreign-procedure __collect_safe "chez_process_spec_spawn" (uptr) int))
@@ -489,7 +491,13 @@
                        environment)))
                  (let ([directory (options-directory options)])
                    (when directory (ok (%spec-directory spec (c-string directory)))))
-                 (when pty (ok (%spec-pty spec (c-string (pty-name pty)))))
+                 (when pty
+                   (ok (%spec-pty spec (c-string (pty-name pty))))
+                   (let ([held (pty-held-slave pty)])
+                     (when held
+                       (pty-held-slave-set! pty #f)
+                       (let ([fd (%stream-take (stream-address held))])
+                         (when (fx>= fd 0) (%spec-pty-slave spec fd))))))
                  (for-each
                    (lambda (which mode)
                      (cond
@@ -525,8 +533,6 @@
               (make-message-condition
                 (format "cannot run ~a: ~a" program (errno-message errno)))
               (make-irritants-condition (list program arguments)))))
-        ;; The child has opened the slave, and holds it from here on.
-        (when pty (release-held-slave! pty))
         (let* ([pid (fd 0)]
                [native (make-native-process (fd 1) pid)]
                [name (lambda (what) (format "process ~a ~a" pid what))]
@@ -780,8 +786,9 @@
       (assertion-violationf who "input needs stdin to be a pipe, not ~s" (options-stdin options)))
     (communicate who (spawn who program arguments options) input))
 
-  ;; The held slave, where the system needs one, is a stream only so that
-  ;; the collector closes it with a dropped pty.
+  ;; The held slave, where the system needs one, is given to the first
+  ;; child spawned onto the pty; it is a stream only so that the collector
+  ;; closes it with a dropped pty.
   (define-record-type (pty %make-pty pty?)
     (nongenerative)
     (sealed #t)

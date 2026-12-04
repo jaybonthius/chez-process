@@ -20,6 +20,7 @@ typedef struct {
   char *directory;
   char *program;
   char *pty;
+  int pty_slave;
   int kind[3], fd[3];
   int session;
   int group;
@@ -44,14 +45,13 @@ int sys_pipe(int fds[2]);
 char **sys_environ(void);
 
 /* Sets a new pty's size; held is a descriptor of the slave the pty must
-   keep open until a child has opened it, or -1. */
+   keep open, and give the first child spawned onto it, or -1. */
 struct winsize;
 int sys_pty_set_size(int master, const char *name, const struct winsize *size, int *held);
 
 /* Starts the resolved program with the child's ends of the pipes, and
    gives its pid and the descriptor that becomes readable when it ends. */
-int sys_launch(const spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid,
-               int *handle);
+int sys_launch(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid, int *handle);
 
 /* The parts of a posix_spawn that are the same on every system. */
 int spawn_stdio_actions(const spec *s, int pipes[3][2], posix_spawn_file_actions_t *actions);

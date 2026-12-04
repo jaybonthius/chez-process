@@ -75,6 +75,14 @@
     (process-wait p)
     (pty-close! pty)))
 
+(test "what a child writes as it ends reaches the pty's input whole, however soon it ends"
+  (do ([i 0 (fx+ i 1)]) ((fx= i 50))
+    (let* ([pty (open-pty 24 80)]
+           [p (spawn-process "echo" (list (number->string i)) (process-options [pty pty]))])
+      (check-equal? (format "~a\r\n" i) (read-all-text (pty-input-port pty)))
+      (process-wait p)
+      (pty-close! pty))))
+
 (test "a shell in a pty reads typed input and echoes it"
   (let* ([pty (open-pty 24 80)]
          [p (spawn-process "sh" '("-c" "read name; echo \"hello, $name\"") (process-options [pty pty]))]

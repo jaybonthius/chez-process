@@ -89,8 +89,7 @@ static int pidfd_open(pid_t pid) {
 
 /* glibc applies setsid before the file actions, so the slave a file action
    opens becomes the child's controlling terminal. */
-int sys_launch(const spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid,
-               int *handle) {
+int sys_launch(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid, int *handle) {
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attributes;
   int error = posix_spawn_file_actions_init(&actions);

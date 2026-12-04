@@ -85,6 +85,19 @@ EXPORT void chez_process_stream_close(stream *s) {
   pthread_mutex_unlock(&s->mutex);
 }
 
+/* Gives the descriptor to the caller and leaves the stream closed. */
+EXPORT int chez_process_stream_take(stream *s) {
+  pthread_mutex_lock(&s->mutex);
+  int fd = -1;
+  if (!atomic_load(&s->closing) && s->users == 0) {
+    atomic_store(&s->closing, 1);
+    fd = s->fd;
+    s->fd = -1;
+  }
+  pthread_mutex_unlock(&s->mutex);
+  return fd;
+}
+
 EXPORT void chez_process_stream_free(stream *s) {
   chez_process_stream_close(s);
   sys_wake_close(&s->wake);
@@ -180,6 +193,7 @@ EXPORT spec *chez_process_spec_new(void) {
   if (!s) return NULL;
   s->inherit_environment = 1;
   s->group = -1;
+  s->pty_slave = -1;
   for (int i = 0; i < 3; i++) s->fd[i] = -1;
   return s;
 }
@@ -195,6 +209,7 @@ EXPORT void chez_process_spec_free(spec *s) {
   free(s->directory);
   free(s->program);
   free(s->pty);
+  close_fd(s->pty_slave);
   free(s);
 }
 
@@ -244,6 +259,11 @@ EXPORT int chez_process_spec_directory(spec *s, const char *d) {
 
 EXPORT int chez_process_spec_pty(spec *s, const char *path) {
   return replace(&s->pty, path);
+}
+
+/* The spec owns the descriptor from here on. */
+EXPORT void chez_process_spec_pty_slave(spec *s, int fd) {
+  s->pty_slave = fd;
 }
 
 EXPORT void chez_process_spec_stdio(spec *s, int which, int kind, int fd) {

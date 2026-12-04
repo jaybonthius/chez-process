@@ -232,6 +232,12 @@ static int fork_spawn(spec *s, const char *path, char **envp, int pipes[3][2], p
     close(s->pty_slave);
     s->pty_slave = -1;
   }
+  /* A byte, not the pipe's end: a child forked meanwhile on another
+     thread holds a copy of this pipe until it execs. */
+  if (!error) {
+    ssize_t ignored = write(go[1], "", 1);
+    (void)ignored;
+  }
   close(go[0]);
   close(go[1]);
   close(report[1]);

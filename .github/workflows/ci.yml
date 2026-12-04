@@ -37,26 +37,14 @@ jobs:
       - run: cc -mmacosx-version-min=11.0 -Wall -o probe ci/probe.c && ./probe
       - run: |
           set -x
-          sw_vers
-          ulimit -n
-          ulimit -Hn
-          launchctl limit maxfiles || true
-          echo "TMPDIR=$TMPDIR"
-          realpath /tmp "$TMPDIR" || true
-          df -h || true
-          command -v sha256sum shasum perl chromium google-chrome rg difft ruff basedpyright node npm brew || true
-          ls -l "/Applications/Google Chrome.app/Contents/MacOS" || true
-          printf 'hello\n' > f && sha256sum f > f.sha256 && sha256sum --check f.sha256; echo "sha256sum status $?"
-          ps -o stat= -p $$; ps -o rss= -p $$; ps -o ppid= -p $$; ps -o pgid= -p $$
-          ps -o sid= -p $$; echo "sid status $?"
-          ps -o sess= -p $$; echo "sess status $?"
-          ps -A -o pid= -o ppid= | head -3
-          perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c 'ps -o pgid= -p $$; echo perl-setsid-ok'
+          ps -o sid= -p $$ || true
+          ps -o sess= -p $$ || true
+          python3 -c 'import os; print(os.getsid(0))' || true
+          perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c 'ps -o pgid= -p $$; echo perl-setsid-ok' || true
           mkdir -p t/d && touch t/d/a && ln -s d/a t/l && ln -s d t/ld && ln -s missing t/broken
-          (cd t && find . -xtype f -print); echo "find -xtype status $?"
-          (cd t && find . \( -type f -o -type l \) -print); echo "find portable status $?"
+          (cd t && find . -xtype f -print) || true
+          (cd t && find . \( -type f -o -type l \) -print0 | tr '\0' '\n') || true
           touch -t 202001021530 t/d/a && ls -l t/d/a
-          stat -f %m t/d/a || true
-          setsid true; echo "setsid status $?"
-          timeout 1 true; echo "timeout status $?"
-          getconf ARG_MAX || true
+          setsid true || true
+          timeout 1 true || true
+          command -v rg difft ruff basedpyright python3 zsh fish socat || true

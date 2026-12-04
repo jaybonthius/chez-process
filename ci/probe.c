@@ -122,6 +122,69 @@ static void pty_probe(void) {
   close(master);
 }
 
+static void pty_size_probe(void) {
+  int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+  char name[128];
+  grantpt(master);
+  unlockpt(master);
+  ptsname_r(master, name, sizeof name);
+  int slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+  struct winsize size = {33, 101, 0, 0}, got = {0};
+  int r = ioctl(master, TIOCSWINSZ, &size);
+  printf("size: TIOCSWINSZ on master with slave held: %d %s\n", r, r < 0 ? strerror(errno) : "");
+  close(slave);
+  r = ioctl(master, TIOCGWINSZ, &got);
+  printf("size: after the held slave closed: %d %dx%d\n", r, got.ws_row, got.ws_col);
+  slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+  r = ioctl(master, TIOCSWINSZ, &size);
+  pid_t pid = fork();
+  if (pid == 0) {
+    setsid();
+    int s = open(name, O_RDWR);
+    ioctl(s, TIOCSCTTY, 0);
+    struct winsize w;
+    ioctl(s, TIOCGWINSZ, &w);
+    char line[128];
+    int n = snprintf(line, sizeof line, "size: child sees %dx%d\n", w.ws_row, w.ws_col);
+    write(s, line, n);
+    struct winsize c = {40, 120, 0, 0};
+    ioctl(s, TIOCSWINSZ, &c);
+    usleep(300000);
+    _exit(0);
+  }
+  close(slave);
+  char buffer[256];
+  struct pollfd p = {master, POLLIN, 0};
+  poll(&p, 1, 5000);
+  ssize_t n = read(master, buffer, sizeof buffer - 1);
+  if (n > 0) {
+    buffer[n] = 0;
+    printf("%s", buffer);
+  }
+  int status;
+  waitpid(pid, &status, 0);
+  n = read(master, buffer, sizeof buffer);
+  printf("size: read after exit: %zd %s\n", n, n < 0 ? strerror(errno) : "");
+  memset(&got, 0, sizeof got);
+  r = ioctl(master, TIOCGWINSZ, &got);
+  printf("size: master after the child set 40x120 and exited: %d %dx%d\n", r, got.ws_row, got.ws_col);
+  r = ioctl(master, TIOCSWINSZ, &size);
+  printf("size: TIOCSWINSZ on master after: %d %s\n", r, r < 0 ? strerror(errno) : "");
+  close(master);
+}
+
+static void relative_probe(void) {
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addchdir_np(&actions, "/bin");
+  pid_t pid;
+  char *argv[] = {"echo", "relative-with-chdir-ran", NULL};
+  int r = posix_spawn(&pid, "./echo", &actions, NULL, argv, environ);
+  printf("relative program with addchdir: %d %s\n", r, r ? strerror(r) : "");
+  if (!r) waitpid(pid, NULL, 0);
+  posix_spawn_file_actions_destroy(&actions);
+}
+
 static void spawn_probe(void) {
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attributes;
@@ -170,6 +233,8 @@ int main(void) {
   printf("RLIMIT_NOFILE soft=%llu hard=%llu\n", (unsigned long long)l.rlim_cur, (unsigned long long)l.rlim_max);
   kqueue_probe();
   pty_probe();
+  pty_size_probe();
+  relative_probe();
   spawn_probe();
   fullfsync_probe();
   return 0;

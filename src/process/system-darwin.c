@@ -6,7 +6,10 @@
 #include <spawn.h>
 #include <string.h>
 #include <sys/event.h>
+#include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -20,6 +23,31 @@ static int set_cloexec(int fd) {
 static void close_both(int fds[2]) {
   close(fds[0]);
   close(fds[1]);
+}
+
+/* XNU refuses a signal to a group whose members are all zombies, with
+   EPERM, the answer it also gives for a member of another user; the
+   process table tells the two apart. */
+int sys_signal_group(pid_t group, int signal) {
+  if (kill(-group, signal) == 0) return 0;
+  int error = errno;
+  if (error != EPERM) return error;
+  int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
+  size_t size = 0;
+  if (sysctl(name, 4, NULL, &size, NULL, 0) < 0) return error;
+  struct kinfo_proc *members = malloc(size);
+  if (!members) return error;
+  if (sysctl(name, 4, members, &size, NULL, 0) < 0) {
+    free(members);
+    return error;
+  }
+  size_t count = size / sizeof *members;
+  int zombies = 1;
+  for (size_t i = 0; i < count; i++)
+    if (members[i].kp_proc.p_stat != SZOMB) zombies = 0;
+  free(members);
+  if (count == 0) return ESRCH;
+  return zombies ? 0 : error;
 }
 
 int sys_pipe(int fds[2]) {

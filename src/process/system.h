@@ -46,6 +46,9 @@ char **sys_environ(void);
 struct winsize;
 int sys_pty_set_size(int master, const char *name, const struct winsize *size, int *held);
 
+/* Signals every member of a group, a zombie as Linux does, to no effect. */
+int sys_signal_group(pid_t group, int signal);
+
 /* Starts the resolved program with the child's ends of the pipes, and
    gives its pid and the descriptor that becomes readable when it ends. */
 int sys_launch(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid, int *handle);

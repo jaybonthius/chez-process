@@ -425,7 +425,7 @@ EXPORT int chez_process_await(int handle, int timeout) {
 }
 
 EXPORT int chez_process_signal_group(int group, int signal) {
-  return kill(-group, signal) < 0 ? errno : 0;
+  return sys_signal_group(group, signal);
 }
 
 EXPORT int chez_process_kill(int pid, int signal) {

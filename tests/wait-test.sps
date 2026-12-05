@@ -67,6 +67,16 @@
         (loop (+ tries 1))))
     (check (not (memv (process-state grandchild) '(#\S #\R))))))
 
+(test "a group whose members have all ended but are not yet reaped takes a signal, as on Linux"
+  (let ([p (spawn-process "sh" '("-c" "exit 3") (process-options [process-group 'new]))])
+    (let loop ([tries 0])
+      (when (and (< tries 300) (not (eqv? #\Z (process-state (process-id p)))))
+        (sleep (seconds 0.01))
+        (loop (+ tries 1))))
+    (check-equal? #\Z (process-state (process-id p)))
+    (check-equal? #t (process-group-signal! p 'term))
+    (check-equal? 3 (exit-status-code (process-wait p)))))
+
 (test "a process can join another's group"
   (let* ([leader (spawn-process "sleep" '("30") (process-options [process-group 'new]))]
          [member (spawn-process "sleep" '("30") (process-options [process-group leader]))])

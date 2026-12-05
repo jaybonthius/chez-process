@@ -40,6 +40,10 @@ void sys_wake_close(const wake *w) {
   close(w->watch);
 }
 
+int sys_signal_group(pid_t group, int signal) {
+  return kill(-group, signal) < 0 ? errno : 0;
+}
+
 int sys_pipe(int fds[2]) {
   return pipe2(fds, O_CLOEXEC) < 0 ? errno : 0;
 }

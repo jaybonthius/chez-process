@@ -24,3 +24,9 @@ jobs:
         run: make sanitize
         timeout-minutes: 15
 
+  alpine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test-alpine

@@ -1,5 +1,6 @@
 SCHEME ?= scheme
 CC ?= cc
+PODMAN ?= podman
 CAP ?=
 OBJ ?= build/obj
 LIBDIRS := src::$(OBJ)/src:tests/lib::$(OBJ)/tests/lib
@@ -30,7 +31,7 @@ SANITIZE_CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 SANITIZE_ENV := ASAN_OPTIONS=detect_leaks=0 \
   LD_PRELOAD=$(shell $(CC) -print-file-name=libasan.so):$(shell $(CC) -print-file-name=libubsan.so)
 
-.PHONY: build test sanitize bench clean $(TESTS:%=run/%)
+.PHONY: build test sanitize test-alpine bench clean $(TESTS:%=run/%)
 
 # Phony so that Chez, which tracks what each object was built against,
 # decides what is stale.
@@ -56,6 +57,14 @@ $(TESTS:%=run/%): run/%: build
 sanitize:
 	@$(MAKE) --no-print-directory test OBJ=build/sanitize CFLAGS="$(SANITIZE_CFLAGS)" \
 	  TEST_ENV="$(SANITIZE_ENV)"
+
+# Runs as a user, since root may signal any process, and with a shell of
+# root's as the first process, which reaps what the tests leave.
+test-alpine:
+	$(PODMAN) build -t localhost/chez-process-alpine tests/alpine
+	$(PODMAN) run --rm -v $(CURDIR):/source:ro localhost/chez-process-alpine sh -c 'cp -r /source /home/tester/work && \
+	  rm -rf /home/tester/work/build && chown -R tester /home/tester/work && cd /home/tester/work && \
+	  su tester -c "make build && make -k test"; exit $$?'
 
 $(C_BENCH): bench/bench.c
 	@mkdir -p $(@D)

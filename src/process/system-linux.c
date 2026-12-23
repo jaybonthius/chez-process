@@ -14,14 +14,41 @@
 /* glibc declares P_PIDFD only from 2.36, and as an enumerator, which
    #ifndef cannot test; the value is the kernel's, which glibc passes
    through. */
+#ifdef __GLIBC__
 #if !__GLIBC_PREREQ(2, 36)
 #include <linux/wait.h>
+#endif
+#else
+#include <dirent.h>
+#include <stdlib.h>
 #endif
 #include <unistd.h>
 
 #include "system.h"
 
 extern char **environ;
+
+#ifdef __GLIBC__
+#define add_close_from posix_spawn_file_actions_addclosefrom_np
+#else
+/* musl has no closefrom action. Its close action passes over a descriptor
+   that is not open, so some beyond the highest open one are closed too,
+   for those another thread opens meanwhile. */
+static int add_close_from(posix_spawn_file_actions_t *actions, int from) {
+  DIR *open_ones = opendir("/proc/self/fd");
+  if (!open_ones) return errno;
+  int highest = from, error = 0;
+  struct dirent *entry;
+  while ((entry = readdir(open_ones))) {
+    int fd = atoi(entry->d_name);
+    if (fd > highest) highest = fd;
+  }
+  closedir(open_ones);
+  for (int fd = from; !error && fd <= highest + 64; fd++)
+    error = posix_spawn_file_actions_addclose(actions, fd);
+  return error;
+}
+#endif
 
 int sys_wake_open(wake *w) {
   int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -103,7 +130,7 @@ int sys_launch(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *p
     return error;
   }
   error = spawn_stdio_actions(s, pipes, &actions);
-  if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+  if (!error) error = add_close_from(&actions, 3);
   if (!error && s->directory) error = posix_spawn_file_actions_addchdir_np(&actions, s->directory);
   if (!error) error = spawn_attributes(s, &attributes, 0);
 
@@ -180,5 +207,9 @@ EXPORT int chez_process_probe(void) {
 }
 
 EXPORT const char *chez_process_requirement(void) {
+#ifdef __GLIBC__
   return "Linux 5.4 or later with glibc 2.34 or later";
+#else
+  return "Linux 5.4 or later";
+#endif
 }

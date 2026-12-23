@@ -9,7 +9,7 @@ make SCHEME=/path/to/chez-10.4.1/scheme sanitize
 make SCHEME=/path/to/chez-10.4.1/scheme bench
 ```
 
-Requires Linux 5.4 or later and glibc 2.34 or later, or macOS 11 or later on Apple silicon or Intel; building needs a C compiler as `cc` and, on Linux, the headers of Linux 5.4 or later. The tests pass on glibc 2.34, 2.35 and 2.39, and on macOS 26.
+Requires Linux 5.4 or later with glibc 2.34 or later or musl, or macOS 11 or later on Apple silicon or Intel; building needs a C compiler as `cc` and, on Linux, the headers of Linux 5.4 or later. The tests pass on glibc 2.34, 2.35 and 2.39, on musl 1.2.6 (`make test-alpine`, which needs podman), and on macOS 26.
 
 Signal numbers are the system's own: a number above 31 is refused on macOS. On Linux a process is followed through a pidfd; on macOS through a kqueue, and a child given a pty starts by `fork`, since `posix_spawn` there opens the pty before the new session exists and so never makes it the child's terminal.
 

@@ -40,6 +40,10 @@ void sys_wake_close(const wake *w) {
   close(w->watch);
 }
 
+EXPORT int chez_process_spawn_support(void) {
+  return 0;
+}
+
 int sys_signal_group(pid_t group, int signal) {
   return kill(-group, signal) < 0 ? errno : 0;
 }

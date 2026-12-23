@@ -53,6 +53,9 @@ int sys_signal_group(pid_t group, int signal);
    gives its pid and the descriptor that becomes readable when it ends. */
 int sys_launch(spec *s, const char *path, char **envp, int pipes[3][2], pid_t *pid, int *handle);
 
+/* 0 where the system starts programs, or the errno it refuses them with. */
+EXPORT int chez_process_spawn_support(void);
+
 int spawn_stdio_actions(const spec *s, int pipes[3][2], posix_spawn_file_actions_t *actions);
 int spawn_attributes(const spec *s, posix_spawnattr_t *attributes, short flags);
 

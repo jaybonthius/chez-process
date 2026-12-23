@@ -23,4 +23,10 @@ jobs:
       - if: matrix.runner == 'ubuntu-24.04'
         run: make sanitize
         timeout-minutes: 15
+      - run: make -k test-static
+        timeout-minutes: 15
+      - if: runner.os == 'macOS'
+        run: |
+          make test-ios
+          make static SYSTEM=ios CC="xcrun -sdk iphoneos clang" CFLAGS="-O2 -arch arm64 -miphoneos-version-min=17.0"
 

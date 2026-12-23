@@ -477,7 +477,6 @@
        (check 'spawn-process process-options? options "process options")
        (spawn 'spawn-process program arguments options)]))
 
-  ;; 0 where the system starts programs.
   (define spawn-refusal ((foreign-procedure "chez_process_spawn_support" () int)))
 
   (define (raise-spawn-error who failure reason program arguments)

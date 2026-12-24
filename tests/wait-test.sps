@@ -67,6 +67,13 @@
         (loop (+ tries 1))))
     (check (not (memv (process-state grandchild) '(#\S #\R))))))
 
+(test "a group whose only member is ending takes a signal, as on Linux"
+  (do ([i 0 (+ i 1)]) ((= i 20))
+    (let ([p (spawn-process "sh" '("-c" "echo ending; exit 3") (process-options [process-group 'new]))])
+      (get-bytevector-n (process-stdout p) 7)
+      (check-equal? #t (process-group-signal! p 'kill))
+      (process-wait p))))
+
 (test "a group whose members have all ended but are not yet reaped takes a signal, as on Linux"
   (let ([p (spawn-process "sh" '("-c" "exit 3") (process-options [process-group 'new]))])
     (let loop ([tries 0])

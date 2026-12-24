@@ -25,9 +25,9 @@ static void close_both(int fds[2]) {
   close(fds[1]);
 }
 
-/* XNU refuses a signal to a group whose members are all zombies, with
-   EPERM, the answer it also gives for a member of another user; the
-   process table tells the two apart. */
+/* XNU refuses a signal to a group whose members are all zombies, or are
+   ending and not zombies yet, with EPERM, the answer it also gives for a
+   member of another user; the process table tells them apart. */
 int sys_signal_group(pid_t group, int signal) {
   if (kill(-group, signal) == 0) return 0;
   int error = errno;
@@ -42,12 +42,12 @@ int sys_signal_group(pid_t group, int signal) {
     return error;
   }
   size_t count = size / sizeof *members;
-  int zombies = 1;
+  int ended = 1;
   for (size_t i = 0; i < count; i++)
-    if (members[i].kp_proc.p_stat != SZOMB) zombies = 0;
+    if (members[i].kp_proc.p_stat != SZOMB && !(members[i].kp_proc.p_flag & P_WEXIT)) ended = 0;
   free(members);
   if (count == 0) return ESRCH;
-  return zombies ? 0 : error;
+  return ended ? 0 : error;
 }
 
 int sys_pipe(int fds[2]) {

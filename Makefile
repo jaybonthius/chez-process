@@ -23,6 +23,9 @@ else
 SYSTEM := linux
 SHARED := -fPIC -shared
 endif
+# SYSTEM=ios on make's command line builds for iOS.
+C_SOURCES = src/process/shim.c src/process/system-$(SYSTEM).c \
+  $(if $(filter darwin ios,$(SYSTEM)),src/process/system-apple.c)
 SHARED_CFLAGS := -std=gnu11 $(SHARED) -fvisibility=hidden -Wall -Wextra -pthread
 SANITIZE_CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
   -fno-sanitize-recover=all
@@ -31,16 +34,16 @@ SANITIZE_CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 SANITIZE_ENV := ASAN_OPTIONS=detect_leaks=0 \
   LD_PRELOAD=$(shell $(CC) -print-file-name=libasan.so):$(shell $(CC) -print-file-name=libubsan.so)
 
-.PHONY: build test sanitize test-alpine bench clean $(TESTS:%=run/%)
+.PHONY: build test sanitize test-alpine test-ios static test-static bench clean $(TESTS:%=run/%)
 
 # Phony so that Chez, which tracks what each object was built against,
 # decides what is stale.
 build: $(SHARED_OBJECT) $(SLOW_ACCESS)
 	$(CAP) $(SCHEME) -q --script build.ss $(OBJ)
 
-$(SHARED_OBJECT): src/process/shim.c src/process/system-$(SYSTEM).c src/process/system.h
+$(SHARED_OBJECT): $(C_SOURCES) src/process/system.h
 	@mkdir -p $(@D)
-	$(CAP) $(CC) $(CFLAGS) $(SHARED_CFLAGS) -o $@ src/process/shim.c src/process/system-$(SYSTEM).c -ldl
+	$(CAP) $(CC) $(CFLAGS) $(SHARED_CFLAGS) -o $@ $(C_SOURCES) -ldl
 
 $(SLOW_ACCESS): tests/fixtures/slow-access.c
 	@mkdir -p $(@D)
@@ -65,6 +68,43 @@ test-alpine:
 	$(PODMAN) run --rm -v $(CURDIR):/source:ro localhost/chez-process-alpine sh -c 'cp -r /source /home/tester/work && \
 	  rm -rf /home/tester/work/build && chown -R tester /home/tester/work && cd /home/tester/work && \
 	  su tester -c "make build && make -k test"; exit $$?'
+
+# iOS's source on this Mac, to test how a spawn is refused.
+test-ios:
+	@$(MAKE) --no-print-directory run/tests/unsupported-test.sps SYSTEM=ios OBJ=build/ios \
+	  TEST_ENV=CHEZ_PROCESS_SPAWNS=no
+
+# The shared object's C for a program that links it. CC, AR and CFLAGS name
+# another system's compiler.
+STATIC := build/static/$(SYSTEM)
+STATIC_LIBRARY := $(STATIC)/libchez-process.a
+
+static:
+	@rm -rf $(STATIC) && mkdir -p $(STATIC)
+	for source in $(C_SOURCES); do \
+	  $(CC) $(CFLAGS) -std=gnu11 -fPIC -fvisibility=hidden -Wall -Wextra -pthread \
+	    -c -o $(STATIC)/$$(basename $$source .c).o $$source || exit 1; done
+	$(AR) rcs $(STATIC_LIBRARY) $(STATIC)/*.o
+
+# A Chez with the archive inside, from the kernel that make install puts
+# beside Chez's boot files. The linker drops an archive's unused members and
+# hides a program's names from dlsym unless told otherwise.
+SCHEME_FOLDER = $(dir $(shell command -v $(SCHEME)))
+CHEZ_FOLDER = $(patsubst %/,%,$(dir $(firstword $(wildcard $(SCHEME_FOLDER)main.o $(SCHEME_FOLDER)../lib/csv*/*/main.o))))
+ifeq ($(shell uname -s),Darwin)
+LINK_WHOLE = -Wl,-force_load,$(1) -liconv -lncurses -lm
+else
+LINK_WHOLE = -rdynamic -Wl,--whole-archive $(1) -Wl,--no-whole-archive -ltinfo -lm
+endif
+
+$(STATIC)/scheme: static
+	$(CC) -o $@ $(CHEZ_FOLDER)/main.o $(CHEZ_FOLDER)/libkernel.a $(CHEZ_FOLDER)/liblz4.a $(CHEZ_FOLDER)/libz.a \
+	  $(call LINK_WHOLE,$(STATIC_LIBRARY))
+	ln -sf $(CHEZ_FOLDER)/petite.boot $(CHEZ_FOLDER)/scheme.boot $(STATIC)
+
+test-static: build $(STATIC)/scheme
+	@$(MAKE) --no-print-directory test SCHEME='$(CURDIR)/$(STATIC)/scheme' \
+	  TEST_ENV=CHEZ_PROCESS_LINKED=required
 
 $(C_BENCH): bench/bench.c
 	@mkdir -p $(@D)

@@ -94,6 +94,7 @@
     (check (spawn-error? c))
     (check (system-error? c))
     (check (error? c))
+    (check (not (spawn-unsupported-error? c)))
     (check-equal? "no-such-program-xyz" (spawn-error-program c))
     (check-equal? 2 (system-error-errno c))
     (check-equal? 'spawn-process (condition-who c))

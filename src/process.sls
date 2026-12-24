@@ -2,6 +2,7 @@
   (export
     &system-error system-error? system-error-errno system-error-operation
     &spawn-error spawn-error? spawn-error-program
+    &spawn-unsupported-error spawn-unsupported-error?
 
     process-options make-process-options process-options? stdio signal-name
 
@@ -70,6 +71,9 @@
   (define-condition-type &spawn-error &system-error
     make-spawn-error spawn-error?
     (program spawn-error-program))
+
+  (define-condition-type &spawn-unsupported-error &spawn-error
+    make-spawn-unsupported-error spawn-unsupported-error?)
 
   (define %strerror (foreign-procedure "chez_process_strerror" (int u8* size_t) void))
 
@@ -473,10 +477,25 @@
        (check 'spawn-process process-options? options "process options")
        (spawn 'spawn-process program arguments options)]))
 
+  (define spawn-refusal ((foreign-procedure "chez_process_spawn_support" () int)))
+
+  (define (raise-spawn-error who failure reason program arguments)
+    (raise
+      (condition
+        failure
+        (make-who-condition who)
+        (make-message-condition (format "cannot run ~a: ~a" program reason))
+        (make-irritants-condition (list program arguments)))))
+
   (define (spawn who program arguments options)
     (check who c-string? program "a program name without NUL")
     (check who (lambda (x) (and (list? x) (for-all c-string? x))) arguments
       "a list of strings without NUL")
+    ;; Before the program is looked for, or a caller would be told that it
+    ;; does not exist, and might look elsewhere for it.
+    (unless (fx= spawn-refusal 0)
+      (raise-spawn-error who (make-spawn-unsupported-error spawn-refusal "spawn" program)
+        "this system starts no programs" program arguments))
     (release-dropped!)
     (let* ([pty (options-pty options)]
            [default (if pty 'pty 'pipe)]
@@ -548,13 +567,8 @@
                  errno))])
         (define (fd i) (bytevector-s32-native-ref out (fx* 4 i)))
         (unless (fx= errno 0)
-          (raise
-            (condition
-              (make-spawn-error errno "spawn" program)
-              (make-who-condition who)
-              (make-message-condition
-                (format "cannot run ~a: ~a" program (errno-message errno)))
-              (make-irritants-condition (list program arguments)))))
+          (raise-spawn-error who (make-spawn-error errno "spawn" program) (errno-message errno)
+            program arguments))
         (let* ([pid (fd 0)]
                [native (make-native-process (fd 1) pid)]
                [name (lambda (what) (format "process ~a ~a" pid what))]
